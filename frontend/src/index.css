@@ -1,0 +1,230 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    color: #1E1B18;
+    background-color: #FAF7F2;
+  }
+
+  body {
+    margin: 0;
+    background-color: #FAF7F2;
+    color: #1E1B18;
+    line-height: 1.55;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+    letter-spacing: -0.015em;
+  }
+
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+}
+
+@layer utilities {
+  .container-editorial {
+    @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8;
+  }
+}
+
+@layer components {
+  .storefront-main {
+    background-color: #F4EDE0;
+    color: #3B352F;
+  }
+
+  .storefront-main section.border-y:nth-of-type(odd),
+  .storefront-main section.border-b:nth-of-type(odd) {
+    border-color: #D5C5AA;
+    background-color: #F4EDE0;
+  }
+
+  .storefront-main section.border-y:nth-of-type(even),
+  .storefront-main section.border-b:nth-of-type(even) {
+    border-color: #D5C5AA;
+    background-color: #EAE0CE;
+  }
+
+  .storefront-main section.why-choose-section.border-y {
+    border-color: #D6C7AE;
+    background-color: #EFE7D8;
+  }
+
+  .storefront-main h2.why-choose-heading {
+    color: #1A1714;
+  }
+
+  .storefront-main section.community-camps-section {
+    background-color: #EAE0CE;
+  }
+
+  .storefront-main section.showcase-videos-section {
+    background-color: #F3ECE0;
+  }
+
+  .storefront-main .checkup-banner h2 {
+    color: #F9F6F0;
+  }
+
+  .storefront-main .checkup-banner button {
+    border-color: #E2D7C5;
+    color: #F9F6F0;
+  }
+
+  .storefront-main .bg-white,
+  .storefront-main [class~="bg-[#FFFFFF]"],
+  .storefront-modal .bg-white {
+    background-color: #FCFBF8;
+  }
+
+  .storefront-main [class~="bg-[#F2ECE1]"],
+  .storefront-modal [class~="bg-[#F2ECE1]"] {
+    background-color: #EAE0CE;
+  }
+
+  .storefront-main [class~="bg-[#F9F6F0]"],
+  .storefront-modal [class~="bg-[#F9F6F0]"] {
+    background-color: #F4EDE0;
+  }
+
+  .storefront-main [class~="bg-[#FAF7F2]"],
+  .storefront-modal [class~="bg-[#FAF7F2]"] {
+    background-color: #F4EDE0;
+  }
+
+  .storefront-main .bg-ivory-50,
+  .storefront-modal .bg-ivory-50 {
+    background-color: #F4EDE0;
+  }
+
+  .storefront-main .bg-ivory-100,
+  .storefront-main .bg-ivory-200,
+  .storefront-modal .bg-ivory-100,
+  .storefront-modal .bg-ivory-200 {
+    background-color: #EAE0CE;
+  }
+
+  .storefront-main .product-card-order-action {
+    border-color: #B8996E;
+    background-color: #F3ECE0;
+    color: #1A1714;
+    font-weight: 700;
+  }
+
+  .storefront-main .product-card-order-action:hover {
+    border-color: #8A5A1E;
+    background-color: #EFE4D0;
+  }
+
+  .storefront-main .border-ivory-200,
+  .storefront-main .border-ivory-300,
+  .storefront-main [class~="border-[#EAE4D9]"],
+  .storefront-main [class~="border-[#DFD5C5]"],
+  .storefront-main [class~="border-[#E2D7C5]"],
+  .storefront-modal .border-ivory-200,
+  .storefront-modal .border-ivory-300 {
+    border-color: #D5C5AA;
+  }
+
+  .storefront-main [class~="bg-[#F2ECE1]"][class~="border-[#E2D7C5]"],
+  .storefront-main .bg-ivory-100.border-ivory-300,
+  .storefront-main .bg-ivory-200.border-ivory-300 {
+    border-color: #C8B494;
+  }
+
+  .storefront-main h1,
+  .storefront-main h2,
+  .storefront-main h3,
+  .storefront-main h4,
+  .storefront-main .text-charcoal-950,
+  .storefront-main .text-charcoal-900 {
+    color: #1A1714;
+  }
+
+  .storefront-main [class~="text-[#1E1B18]"],
+  .storefront-main [class~="text-[#18181B]"] {
+    color: #1A1714;
+  }
+
+  .storefront-main .text-charcoal-700,
+  .storefront-main .text-charcoal-600,
+  .storefront-main .text-charcoal-800 {
+    color: #3B352F;
+  }
+
+  .storefront-main .text-charcoal-500,
+  .storefront-main label[class],
+  .storefront-main dt[class],
+  .storefront-main legend[class],
+  .storefront-main span.text-xs.font-semibold.uppercase,
+  .storefront-main p.text-xs.font-semibold.uppercase {
+    color: #7A7167;
+  }
+
+  .storefront-main label.review-field-label,
+  .storefront-main legend.review-field-label {
+    color: #1A1714;
+    font-weight: 700;
+  }
+
+  .storefront-main label.contact-field-label {
+    color: #1A1714;
+    font-weight: 600;
+  }
+
+  .storefront-main input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  .storefront-main textarea,
+  .storefront-main select,
+  .storefront-modal input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  .storefront-modal textarea,
+  .storefront-modal select {
+    border-color: #E2D7C5;
+    background-color: #FCFBF8;
+    color: #1E1B18;
+  }
+
+  .storefront-main input::placeholder,
+  .storefront-main textarea::placeholder,
+  .storefront-modal input::placeholder,
+  .storefront-modal textarea::placeholder {
+    color: #81796F;
+  }
+
+  .storefront-main button[class*='bg-charcoal-'],
+  .storefront-main button[class*='bg-bronze-'],
+  .storefront-main button[class~="bg-[#18181B]"],
+  .storefront-modal button[class*='bg-charcoal-'],
+  .storefront-modal button[class*='bg-bronze-'],
+  .storefront-main a[class*='bg-charcoal-'],
+  .storefront-main a[class*='bg-bronze-'],
+  .storefront-main a[class~="bg-[#18181B]"],
+  .storefront-modal a[class*='bg-charcoal-'],
+  .storefront-modal a[class*='bg-bronze-'] {
+    border-color: #1E1B18;
+    background-color: #1E1B18;
+    color: #FBF8F3;
+  }
+
+  .storefront-main button[class*='bg-charcoal-']:hover,
+  .storefront-main button[class*='bg-bronze-']:hover,
+  .storefront-main button[class~="bg-[#18181B]"]:hover,
+  .storefront-modal button[class*='bg-charcoal-']:hover,
+  .storefront-modal button[class*='bg-bronze-']:hover,
+  .storefront-main a[class*='bg-charcoal-']:hover,
+  .storefront-main a[class*='bg-bronze-']:hover,
+  .storefront-main a[class~="bg-[#18181B]"]:hover,
+  .storefront-modal a[class*='bg-charcoal-']:hover,
+  .storefront-modal a[class*='bg-bronze-']:hover {
+    background-color: #2B2621;
+  }
+}

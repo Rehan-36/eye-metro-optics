@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350" role="img" aria-labelledby="poster-title poster-desc">
+  <title id="poster-title">Free Eye Checkup Camp by Al Youth Foundation</title>
+  <desc id="poster-desc">Free eye checkup camp at Road No. 13, Baiganwadi, Mumbai, from 2:00 PM to 4:00 PM. Shared via Eye Metro Optics.</desc>
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#D8BD7E"/>
+      <stop offset="1" stop-color="#A97F38"/>
+    </linearGradient>
+    <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#292720" flood-opacity=".12"/>
+    </filter>
+  </defs>
+
+  <rect width="1080" height="1350" fill="#F6F0E4"/>
+  <rect x="34" y="34" width="1012" height="1282" rx="34" fill="none" stroke="#C9AD70" stroke-width="2"/>
+  <path d="M75 230H1005" stroke="#DCCCA7" stroke-width="2"/>
+  <circle cx="540" cy="111" r="31" fill="url(#gold)"/>
+  <path d="M520 111c12-15 28-15 40 0-12 15-28 15-40 0Z" fill="#F8F3E9"/>
+  <circle cx="540" cy="111" r="7" fill="#292720"/>
+
+  <text x="540" y="176" text-anchor="middle" fill="#705A35" font-family="Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="4">COMMUNITY EYE CARE • GOVANDI</text>
+  <rect x="397" y="203" width="286" height="46" rx="23" fill="#292720"/>
+  <text x="540" y="233" text-anchor="middle" fill="#F7F1E5" font-family="Arial, sans-serif" font-size="17" font-weight="700" letter-spacing="2">FREE • OPEN TO ALL</text>
+
+  <text x="540" y="333" text-anchor="middle" fill="#292720" font-family="Arial, sans-serif" font-size="67" font-weight="800" letter-spacing="1">FREE EYE CHECKUP</text>
+  <text x="540" y="424" text-anchor="middle" fill="#292720" font-family="Arial, sans-serif" font-size="92" font-weight="800" letter-spacing="3">CAMP</text>
+  <text x="540" y="478" text-anchor="middle" fill="#80673E" font-family="Noto Sans Devanagari, Mangal, sans-serif" font-size="32" font-weight="600">निःशुल्क नेत्र जाँच शिविर</text>
+  <text x="540" y="526" text-anchor="middle" fill="#5E584E" font-family="Arial, sans-serif" font-size="23">Hosted by <tspan font-weight="700" fill="#292720">Al Youth Foundation</tspan></text>
+
+  <g transform="translate(0 140) scale(1 .8)">
+    <path d="M230 665c88-119 201-179 310-179s222 60 310 179c-88 119-201 179-310 179s-222-60-310-179Z" fill="#FFFDF8" stroke="url(#gold)" stroke-width="10"/>
+    <circle cx="540" cy="665" r="108" fill="#D9C18B"/>
+    <circle cx="540" cy="665" r="78" fill="url(#gold)"/>
+    <circle cx="540" cy="665" r="43" fill="#292720"/>
+    <circle cx="566" cy="635" r="13" fill="#FFFDF8" opacity=".92"/>
+    <path d="M330 584c-18-22-29-45-32-68M750 584c18-22 29-45 32-68" fill="none" stroke="#B18D4F" stroke-width="7" stroke-linecap="round"/>
+    <path d="M323 726c-14 16-23 34-27 53M757 726c14 16 23 34 27 53" fill="none" stroke="#B18D4F" stroke-width="6" stroke-linecap="round" opacity=".7"/>
+    <path d="M540 535v-34M540 829v-34M405 552l-18-26M675 552l18-26" fill="none" stroke="#C6A663" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+  </g>
+
+  <g filter="url(#soft-shadow)">
+    <rect x="88" y="890" width="904" height="326" rx="28" fill="#292720"/>
+    <rect x="88" y="890" width="12" height="326" rx="6" fill="url(#gold)"/>
+  </g>
+  <text x="142" y="953" fill="#D8BD7E" font-family="Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="3">LOCATION</text>
+  <text x="142" y="1005" fill="#FFFDF8" font-family="Arial, sans-serif" font-size="34" font-weight="700">Road No. 13, Baiganwadi</text>
+  <text x="142" y="1049" fill="#E8E0D0" font-family="Arial, sans-serif" font-size="28">Mumbai</text>
+  <path d="M142 1082H938" stroke="#5B574D" stroke-width="2"/>
+  <circle cx="161" cy="1137" r="15" fill="url(#gold)"/>
+  <path d="M161 1129v9l6 4" fill="none" stroke="#292720" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="193" y="1147" fill="#D8BD7E" font-family="Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="2">CAMP TIMING</text>
+  <text x="938" y="1149" text-anchor="end" fill="#FFFDF8" font-family="Arial, sans-serif" font-size="32" font-weight="700">2:00 PM – 4:00 PM</text>
+
+  <text x="540" y="1267" text-anchor="middle" fill="#514B40" font-family="Arial, sans-serif" font-size="20">Free checkup &amp; vision guidance • Bring old glasses or your eye slip</text>
+  <path d="M338 1289H742" stroke="#C9AD70" stroke-width="2"/>
+  <text x="540" y="1310" text-anchor="middle" fill="#80673E" font-family="Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="2">SHARED VIA EYE METRO OPTICS</text>
+</svg>

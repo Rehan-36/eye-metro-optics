@@ -1,0 +1,289 @@
+import { useEffect, useRef, useState } from 'react';
+import { ExternalLink, ImagePlus, LoaderCircle, Trash2, Upload } from 'lucide-react';
+
+type MediaKind = 'image' | 'video';
+type MediaUploadSource = 'cloudinary' | 'external';
+
+interface MediaUploadFieldProps {
+  folder: 'frames' | 'videos' | 'banners' | 'camps' | 'doctors';
+  kind: MediaKind;
+  label: string;
+  onChange: (url: string, storagePath: string, source?: MediaUploadSource) => void;
+  storagePath: string;
+  url: string;
+  allowExternalUrl?: boolean;
+  previewVideo?: boolean;
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
+
+function safeFileName(fileName: string): string {
+  return fileName.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '') || 'upload';
+}
+
+export function MediaUploadField({
+  folder,
+  kind,
+  label,
+  onChange,
+  storagePath,
+  url,
+  allowExternalUrl = false,
+  previewVideo = false,
+}: MediaUploadFieldProps) {
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [externalMode, setExternalMode] = useState(false);
+  const [externalValue, setExternalValue] = useState(storagePath ? '' : url);
+  const [localPreview, setLocalPreview] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const uploadRef = useRef<XMLHttpRequest | null>(null);
+  const localPreviewRef = useRef('');
+  const mountedRef = useRef(false);
+  const maxBytes = kind === 'image'
+    ? MAX_IMAGE_BYTES
+    : MAX_VIDEO_BYTES;
+  const previewUrl = localPreview || url;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadRef.current?.abort();
+      if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setExternalValue(storagePath ? '' : url);
+  }, [storagePath, url]);
+
+  const uploadFile = (file: File) => {
+    setError('');
+    const isAllowedType = kind === 'image'
+      ? IMAGE_TYPES.includes(file.type)
+      : VIDEO_TYPES.includes(file.type);
+    if (!isAllowedType) {
+      setError(kind === 'image'
+        ? 'Choose a JPEG, PNG, WebP, or GIF image.'
+        : 'Choose an MP4, WebM, or QuickTime video.');
+      return;
+    }
+    if (file.size > maxBytes) {
+      const maximumSize = kind === 'image' ? '10 MB' : '200 MB';
+      setError(`This file is too large. Maximum size: ${maximumSize}.`);
+      return;
+    }
+
+    if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
+    const objectUrl = URL.createObjectURL(file);
+    localPreviewRef.current = objectUrl;
+    setLocalPreview(objectUrl);
+    const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME?.trim();
+    const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET?.trim();
+    if (!cloudName || !uploadPreset) {
+      setError('Cloudinary uploads are not configured. Contact the site administrator.');
+      setProgress(null);
+      return;
+    }
+
+    setProgress(0);
+    const resourceType = kind;
+    const uploadFolder = folder;
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('upload_preset', uploadPreset);
+    formData.append('folder', uploadFolder);
+    formData.append(
+      'public_id',
+      `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${safeFileName(file.name).replace(/\.[^.]+$/, '')}`,
+    );
+
+    const request = new XMLHttpRequest();
+    uploadRef.current = request;
+    request.open(
+      'POST',
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
+    );
+    request.upload.onprogress = (event) => {
+      if (mountedRef.current && event.lengthComputable) {
+        setProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    request.onload = () => {
+      uploadRef.current = null;
+      if (!mountedRef.current) return;
+      let payload: {
+        secure_url?: unknown;
+        error?: { message?: unknown };
+      } = {};
+      try {
+        payload = JSON.parse(request.responseText) as typeof payload;
+      } catch {
+        setError('Cloudinary returned an unreadable upload response.');
+        setProgress(null);
+        return;
+      }
+      if (request.status < 200 || request.status >= 300 || typeof payload.secure_url !== 'string') {
+        const message = typeof payload.error?.message === 'string'
+          ? payload.error.message
+          : 'The upload failed. Please try again.';
+        console.error(`Could not upload ${kind} media to Cloudinary:`, message);
+        setError(message);
+        setProgress(null);
+        return;
+      }
+      onChange(payload.secure_url, '', 'cloudinary');
+      setProgress(null);
+      if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
+      localPreviewRef.current = '';
+      setLocalPreview('');
+    };
+    request.onerror = () => {
+      uploadRef.current = null;
+      if (!mountedRef.current) return;
+      console.error(`Cloudinary ${kind} upload network error.`);
+      setError('The upload could not reach Cloudinary. Check your connection and retry.');
+      setProgress(null);
+    };
+    request.onabort = () => {
+      uploadRef.current = null;
+      if (mountedRef.current) setProgress(null);
+    };
+    request.send(formData);
+  };
+
+  const setExternalUrl = (value: string) => {
+    setError('');
+    if (!value.trim()) {
+      onChange('', '', 'external');
+      return;
+    }
+    try {
+      const parsed = new URL(value.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        setError(`Use a valid HTTPS ${kind} URL.`);
+        return;
+      }
+      onChange(parsed.toString(), '', 'external');
+    } catch {
+      setError(`Enter a valid external ${kind} URL.`);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs font-medium text-[#504D46]">{label}</p>
+        {allowExternalUrl ? (
+          <button
+            className="text-[11px] font-semibold text-[#80643A] hover:underline"
+            onClick={() => {
+              setExternalMode((current) => !current);
+              setExternalValue(storagePath ? '' : url);
+              setError('');
+            }}
+            type="button"
+          >
+            {externalMode ? 'Upload a file instead' : 'Paste external URL'}
+          </button>
+        ) : null}
+      </div>
+
+      {externalMode ? (
+        <input
+          aria-label={`${label} external URL`}
+          className="h-10 w-full rounded-xl border border-[#E4DED5] bg-white px-3 text-sm outline-none focus:border-[#A98550]"
+          onBlur={() => setExternalUrl(externalValue)}
+          onChange={(event) => setExternalValue(event.target.value)}
+          placeholder="https://..."
+          type="url"
+          value={externalValue}
+        />
+      ) : (
+        <>
+          <input
+            accept={kind === 'image' ? 'image/*' : 'video/*'}
+            className="sr-only"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) uploadFile(file);
+              event.target.value = '';
+            }}
+            ref={inputRef}
+            type="file"
+          />
+          <button
+            className="flex min-h-11 w-full min-w-0 flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed border-[#D8D1C6] bg-white px-3 py-2 text-center text-xs font-semibold leading-snug text-[#615D54] transition hover:border-[#A98550] hover:bg-[#FBFAF8] disabled:cursor-wait disabled:opacity-70"
+            disabled={progress !== null}
+            onClick={() => inputRef.current?.click()}
+            type="button"
+          >
+            {progress !== null ? <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> : <Upload className="h-4 w-4 shrink-0" />}
+            {progress !== null
+              ? `Uploading ${progress}%`
+              : `Choose ${kind === 'image' ? 'photo' : 'video'} from device`}
+          </button>
+          <p className="text-[10px] text-[#8D887E]">
+            {kind === 'image'
+              ? 'JPEG, PNG, WebP or GIF · up to 10 MB'
+                : 'MP4, WebM or MOV · up to 200 MB'}
+          </p>
+        </>
+      )}
+
+      {progress !== null ? (
+        <div
+          aria-label="Upload progress"
+          aria-valuemax={100}
+          aria-valuemin={0}
+          aria-valuenow={progress}
+          className="h-2 overflow-hidden rounded-full bg-[#ECE7DF]"
+          role="progressbar"
+        >
+          <div className="h-full rounded-full bg-emerald-600 transition-[width]" style={{ width: `${progress}%` }} />
+        </div>
+      ) : null}
+
+      {previewUrl ? (
+        <div className="relative overflow-hidden rounded-xl border border-[#E8E3DB] bg-[#F5F2ED]">
+          {kind === 'image' ? (
+            <img alt={`${label} preview`} className="max-h-48 w-full object-contain" src={previewUrl} />
+          ) : kind === 'video' && (previewVideo || storagePath || localPreview) ? (
+            <video className="max-h-52 w-full bg-black" controls preload="metadata" src={previewUrl} />
+          ) : (
+            <a className="flex items-center gap-2 p-3 text-xs font-semibold text-[#80643A] hover:underline" href={previewUrl} rel="noreferrer" target="_blank">
+              <ExternalLink className="h-4 w-4" />
+              Open linked video
+            </a>
+          )}
+          {url ? (
+            <button
+              aria-label={`Remove ${label}`}
+              className="absolute right-2 top-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/95 text-rose-700 shadow"
+              onClick={() => {
+                onChange('', '');
+                setExternalValue('');
+                if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
+                localPreviewRef.current = '';
+                setLocalPreview('');
+              }}
+              type="button"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex h-20 items-center justify-center rounded-xl border border-[#E8E3DB] bg-white text-[#A59F93]">
+          <ImagePlus className="h-6 w-6" />
+        </div>
+      )}
+
+      {error ? <p className="text-xs text-rose-700" role="alert">{error}</p> : null}
+    </div>
+  );
+}

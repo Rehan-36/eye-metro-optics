@@ -1,0 +1,681 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function ownDocument(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function activeProfile(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.status in ['active', 'ACTIVE'];
+    }
+
+    function customer() {
+      return signedIn()
+        && request.auth.uid != '3qslCSeCdVaD4tJnMnWnoXBGelf2'
+        && activeProfile(request.auth.uid)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['customer', 'CUSTOMER'];
+    }
+
+    function customerOwnsOrder(orderData) {
+      return customer()
+        && (
+          ('customerId' in orderData && orderData.customerId == request.auth.uid)
+          || ('userId' in orderData && orderData.userId == request.auth.uid)
+        );
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && request.auth.uid == '3qslCSeCdVaD4tJnMnWnoXBGelf2'
+        && request.auth.token.email == 'rehanshaikh91632@gmail.com'
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email == 'rehanshaikh91632@gmail.com'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.authEmail == 'rehanshaikh91632@gmail.com'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function publishedCatalogItem() {
+      return resource.data.published == true;
+    }
+
+    function validCustomerCreate(ownerId, status) {
+      return customer()
+        && request.resource.data.userId == ownerId
+        && request.resource.data.customerId == ownerId
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == status
+        && request.resource.data.createdAt == request.time;
+    }
+
+    function validCustomerOrGuestCreate(statuses) {
+      return request.resource.data.status in statuses
+        && request.resource.data.createdAt == request.time
+        && (
+          (
+            request.auth == null
+            && request.resource.data.customerId == null
+            && request.resource.data.userId == null
+          )
+          || (
+            customer()
+            && request.resource.data.customerId == request.auth.uid
+            && request.resource.data.userId == request.auth.uid
+            && request.resource.data.customerName
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.fullName
+            && request.resource.data.customerPhone
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone
+          )
+        );
+    }
+
+    function validLegacyCustomerCreate(ownerId, status) {
+      return customer()
+        && request.resource.data.customerId == ownerId
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.status == status
+        && request.resource.data.createdAt == request.time;
+    }
+
+    function customerCanCancelFrameOrder() {
+      return customer()
+        && resource.data.customerId == request.auth.uid
+        && !(resource.data.status in [
+          'CANCELLED', 'CANCELED', 'Cancelled', 'Canceled', 'cancelled', 'canceled',
+          'DELIVERED', 'Delivered', 'delivered', 'COMPLETED', 'Completed', 'completed',
+          'COLLECTED', 'Collected', 'collected', 'PICKED_UP', 'Picked Up', 'picked_up'
+        ])
+        && request.resource.data.status == 'CANCELLED'
+        && request.resource.data.cancelledBy == 'customer'
+        && request.resource.data.cancelReason is string
+        && request.resource.data.cancelReason.size() <= 300
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'cancelledBy', 'cancelReason', 'cancelledAt', 'updatedAt']);
+    }
+
+    function customerCanCancelLegacyOrder() {
+      return customer()
+        && (
+          ('customerId' in resource.data && resource.data.customerId == request.auth.uid)
+          || ('userId' in resource.data && resource.data.userId == request.auth.uid)
+        )
+        && !(resource.data.status in [
+          'CANCELLED', 'CANCELED', 'Cancelled', 'Canceled', 'cancelled', 'canceled',
+          'DELIVERED', 'Delivered', 'delivered', 'COMPLETED', 'Completed', 'completed',
+          'COLLECTED', 'Collected', 'collected', 'PICKED_UP', 'Picked Up', 'picked_up'
+        ])
+        && request.resource.data.status == 'CANCELLED'
+        && request.resource.data.cancelledBy == 'customer'
+        && request.resource.data.cancelReason is string
+        && request.resource.data.cancelReason.size() <= 300
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'cancelledBy', 'cancelReason', 'cancelledAt', 'updatedAt']);
+    }
+
+    function customerOwnsUpcomingBooking() {
+      return customer()
+        && resource.data.customerId == request.auth.uid
+        && !(resource.data.status in [
+          'CANCELLED', 'CANCELED', 'Cancelled', 'Canceled', 'cancelled', 'canceled',
+          'COMPLETED', 'Completed', 'completed', 'COMPLETE', 'Complete', 'DONE', 'Done',
+          'DELIVERED', 'Delivered', 'delivered', 'COLLECTED', 'Collected', 'collected'
+        ]);
+    }
+
+    function customerCanCancelBooking() {
+      return customerOwnsUpcomingBooking()
+        && request.resource.data.status == 'CANCELLED'
+        && request.resource.data.cancelledBy == 'customer'
+        && request.resource.data.cancelReason is string
+        && request.resource.data.cancelReason.size() <= 300
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'cancelledBy', 'cancelReason', 'cancelledAt', 'updatedAt']);
+    }
+
+    function customerCanRescheduleBooking() {
+      return customerOwnsUpcomingBooking()
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'preferredDate', 'preferredTime', 'requestedVisitDate', 'requestedTime',
+            'requestedDate', 'timeSlot', 'date', 'time', 'updatedAt'
+          ])
+        && (
+          (
+            request.resource.data.preferredDate is string
+            && request.resource.data.preferredDate.size() > 0
+            && request.resource.data.preferredTime is string
+            && request.resource.data.preferredTime.size() > 0
+          )
+          || (
+            request.resource.data.requestedDate is string
+            && request.resource.data.requestedDate.size() > 0
+            && request.resource.data.timeSlot is string
+            && request.resource.data.timeSlot.size() > 0
+          )
+          || (
+            request.resource.data.requestedVisitDate is string
+            && request.resource.data.requestedVisitDate.size() > 0
+            && request.resource.data.requestedTime is string
+            && request.resource.data.requestedTime.size() > 0
+          )
+          || (
+            request.resource.data.date is string
+            && request.resource.data.date.size() > 0
+            && request.resource.data.time is string
+            && request.resource.data.time.size() > 0
+          )
+        );
+    }
+
+    function orderMatchesPublishedFramePrice() {
+      return (
+        exists(/databases/$(database)/documents/products/$(request.resource.data.productId))
+        && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.published == true
+        && (
+          (
+            'frameOnlyPriceInr' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.frameOnlyPriceInr
+              == request.resource.data.frameOnlyPriceInr
+          )
+          || (
+            'priceInr' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.priceInr
+              == request.resource.data.frameOnlyPriceInr
+          )
+        )
+        && (
+          !('stockStatus' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data)
+          || get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.stockStatus != 'UNAVAILABLE'
+        )
+      ) || (
+        exists(/databases/$(database)/documents/frames/$(request.resource.data.productId))
+        && get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.published == true
+        && (
+          (
+            'frameOnlyPriceInr' in get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.frameOnlyPriceInr
+              == request.resource.data.frameOnlyPriceInr
+          )
+          || (
+            'priceInr' in get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.priceInr
+              == request.resource.data.frameOnlyPriceInr
+          )
+        )
+        && (
+          !('stockStatus' in get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data)
+          || get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.stockStatus != 'UNAVAILABLE'
+        )
+      );
+    }
+
+    match /phoneLookup/{phone} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && phone.matches('[6-9][0-9]{9}')
+        && request.resource.data.keys().hasOnly(['email', 'uid'])
+        && request.resource.data.email is string
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow create: if ownDocument(userId)
+        && userId != '3qslCSeCdVaD4tJnMnWnoXBGelf2'
+        && request.resource.data.keys().hasAll([
+          'uid', 'fullName', 'phone', 'email', 'role', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'fullName', 'phone', 'email', 'role', 'status', 'createdAt'
+        ])
+        && request.resource.data.uid == userId
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 2
+        && request.resource.data.fullName.size() <= 80
+        && request.resource.data.phone is string
+        && request.resource.data.phone.matches('^[6-9][0-9]{9}$')
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 254
+        && request.resource.data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'customer'
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdAt == request.time;
+      allow read: if request.auth != null
+        && (request.auth.uid == userId || isAdmin());
+      allow update: if request.auth != null
+        && (
+          (
+            request.auth.uid == userId
+            && resource.data.role in ['customer', 'CUSTOMER']
+            && request.resource.data.role in ['customer', 'CUSTOMER']
+            && request.resource.data.status in ['ACTIVE', 'active']
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['fullName', 'photoUrl', 'updatedAt'])
+            && request.resource.data.fullName is string
+            && request.resource.data.fullName.size() >= 2
+            && request.resource.data.fullName.size() <= 80
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.phone == resource.data.phone
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.createdAt == resource.data.createdAt
+          )
+          || isAdmin()
+        );
+      allow delete: if isAdmin() && request.auth.uid != userId;
+
+      match /wishlist/{productId} {
+        allow read, delete: if ownDocument(userId);
+        allow create, update: if ownDocument(userId)
+          && customer()
+          && request.resource.data.productId == productId;
+      }
+
+      match /private/{documentId} {
+        allow read, write: if false;
+      }
+    }
+
+    match /products/{productId} {
+      allow read: if publishedCatalogItem() || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /frames/{frameId} {
+      allow read: if publishedCatalogItem() || isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.frameOnlyPriceInr is number
+        && request.resource.data.frameOnlyPriceInr >= 450;
+      allow delete: if isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if isAdmin() || resource.data.active == true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /brands/{brandId} {
+      allow read: if isAdmin() || resource.data.active == true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /doctors/{doctorId} {
+      allow read: if isAdmin() || resource.data.published == true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /videos/{videoId} {
+      allow read: if isAdmin() || resource.data.published == true;
+      allow write: if isAdmin();
+    }
+
+    match /offers/{offerId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /eye_camps/{campId} {
+      allow read: if isAdmin() || resource.data.visible == true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAdmin()
+        || (customer() && (
+          ('userId' in resource.data && resource.data.userId == request.auth.uid)
+          || ('customerId' in resource.data && resource.data.customerId == request.auth.uid)
+        ));
+      allow create: if validCustomerCreate(request.auth.uid, 'RECEIVED')
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 2
+        && request.resource.data.customerPhone is string
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0
+        && request.resource.data.paymentStatus == 'PENDING'
+        && request.resource.data.lensesIncluded == false
+        && request.resource.data.frameOnlyPriceInr is number
+        && request.resource.data.frameOnlyPriceInr >= 450
+        && (
+          (
+            request.resource.data.handoverMethod == 'HOME_DELIVERY'
+            && request.resource.data.deliveryMethod == 'LOCAL_HOME_DELIVERY'
+            && request.resource.data.fulfilmentMethod == 'HOME_DELIVERY'
+            && request.resource.data.deliveryAddress is string
+            && request.resource.data.deliveryAddress.size() >= 10
+            && request.resource.data.landmark is string
+            && request.resource.data.landmark.size() >= 2
+            && request.resource.data.paymentMethod in ['COD', 'COD / Pay at Doorstep']
+            && request.resource.data.quantity is int
+            && request.resource.data.quantity >= 1
+            && request.resource.data.totalAmount is number
+            && request.resource.data.totalAmount
+              == request.resource.data.frameOnlyPriceInr * request.resource.data.quantity
+          )
+          || (
+            request.resource.data.handoverMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.deliveryMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.fulfilmentMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.paymentMethod in ['PAY_AT_SHOWROOM', 'Pay at Showroom']
+            && request.resource.data.quantity is int
+            && request.resource.data.quantity >= 1
+            && request.resource.data.totalAmount is number
+            && request.resource.data.totalAmount
+              == request.resource.data.frameOnlyPriceInr * request.resource.data.quantity
+          )
+          || (
+            !('handoverMethod' in request.resource.data)
+            && request.resource.data.paymentMethod == 'CASH_OR_IN_PERSON_UPI'
+          )
+        );
+      allow update: if isAdmin() || customerCanCancelLegacyOrder();
+      allow delete: if isAdmin();
+
+      match /statusHistory/{historyId} {
+        allow read: if isAdmin()
+          || customerOwnsOrder(get(/databases/$(database)/documents/orders/$(orderId)).data);
+        allow write: if false;
+      }
+    }
+
+    match /frameOnlyOrders/{orderId} {
+      allow read: if isAdmin() || (customer() && resource.data.customerId == request.auth.uid);
+      allow create: if customer()
+        && request.resource.data.keys().hasAll([
+          'orderCode', 'userId', 'customerId', 'customerName', 'customerPhone',
+          'customerEmail', 'whatsappUpdatesOptIn', 'whatsappConsentAt',
+          'items', 'productId', 'frameCode', 'productName',
+          'imageUrl', 'quantity', 'frameOnlyPriceInr', 'totalInr', 'totalAmount',
+          'fulfillmentType', 'handoverMethod', 'deliveryMethod', 'fulfilmentMethod',
+          'paymentMethod', 'paymentStatus', 'lensesIncluded', 'lensPlan', 'status',
+          'cancelReason', 'cancelledBy', 'expectedFulfillment', 'statusNote',
+          'statusUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'orderCode', 'userId', 'customerId', 'customerName', 'customerPhone',
+          'customerEmail', 'whatsappUpdatesOptIn', 'whatsappConsentAt',
+          'items', 'productId', 'frameCode', 'productName',
+          'imageUrl', 'quantity', 'frameOnlyPriceInr', 'totalInr', 'totalAmount',
+          'fulfillmentType', 'handoverMethod', 'deliveryMethod', 'fulfilmentMethod',
+          'deliveryAddress', 'landmark', 'paymentMethod', 'paymentStatus',
+          'lensesIncluded', 'lensPlan', 'status', 'cancelReason', 'cancelledBy',
+          'expectedFulfillment', 'statusNote', 'statusUpdatedAt', 'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.status == 'ORDER_PLACED'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.statusUpdatedAt == request.time
+        && request.resource.data.orderCode is string
+        && request.resource.data.orderCode.size() >= 8
+        && request.resource.data.orderCode.size() <= 32
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 2
+        && request.resource.data.customerName.size() <= 80
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.matches('^\\+91[6-9][0-9]{9}$')
+        && request.resource.data.customerEmail is string
+        && request.resource.data.customerEmail.size() <= 254
+        && request.resource.data.whatsappUpdatesOptIn is bool
+        && (
+          (
+            request.resource.data.whatsappUpdatesOptIn == true
+            && request.resource.data.whatsappConsentAt == request.time
+          )
+          || (
+            request.resource.data.whatsappUpdatesOptIn == false
+            && request.resource.data.whatsappConsentAt == null
+          )
+        )
+        && request.resource.data.productId is string
+        && request.resource.data.frameCode is string
+        && request.resource.data.productName is string
+        && request.resource.data.productName.size() >= 2
+        && request.resource.data.imageUrl is string
+        && request.resource.data.items is list
+        && request.resource.data.items.size() == 1
+        && request.resource.data.items[0].productId == request.resource.data.productId
+        && request.resource.data.items[0].frameCode == request.resource.data.frameCode
+        && request.resource.data.items[0].name == request.resource.data.productName
+        && request.resource.data.items[0].imageUrl == request.resource.data.imageUrl
+        && request.resource.data.items[0].unitPriceInr == request.resource.data.frameOnlyPriceInr
+        && request.resource.data.items[0].quantity == request.resource.data.quantity
+        && request.resource.data.items[0].totalInr == request.resource.data.totalAmount
+        && request.resource.data.items[0].lensPlan == 'FRAME_ONLY'
+        && request.resource.data.frameOnlyPriceInr is number
+        && request.resource.data.frameOnlyPriceInr >= 450
+        && orderMatchesPublishedFramePrice()
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity >= 1
+        && request.resource.data.totalAmount is number
+        && request.resource.data.totalAmount
+          == request.resource.data.frameOnlyPriceInr * request.resource.data.quantity
+        && request.resource.data.totalInr == request.resource.data.totalAmount
+        && request.resource.data.lensesIncluded == false
+        && request.resource.data.lensPlan == 'FRAME_ONLY'
+        && request.resource.data.paymentStatus == 'UNPAID'
+        && request.resource.data.cancelReason == null
+        && request.resource.data.cancelledBy == null
+        && request.resource.data.expectedFulfillment is string
+        && request.resource.data.expectedFulfillment.size() <= 120
+        && request.resource.data.statusNote is string
+        && request.resource.data.statusNote.size() <= 500
+        && (
+          (
+            request.resource.data.fulfillmentType == 'HOME_DELIVERY'
+            && request.resource.data.handoverMethod == 'HOME_DELIVERY'
+            && request.resource.data.fulfilmentMethod == 'HOME_DELIVERY'
+            && request.resource.data.deliveryMethod == 'LOCAL_HOME_DELIVERY'
+            && request.resource.data.deliveryAddress is string
+            && request.resource.data.deliveryAddress.size() >= 10
+            && request.resource.data.landmark is string
+            && request.resource.data.landmark.size() >= 2
+            && request.resource.data.paymentMethod == 'COD'
+          )
+          || (
+            request.resource.data.fulfillmentType == 'SHOWROOM_PICKUP'
+            && request.resource.data.handoverMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.fulfilmentMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.deliveryMethod == 'SHOWROOM_COLLECTION'
+            && !('deliveryAddress' in request.resource.data)
+            && !('landmark' in request.resource.data)
+            && request.resource.data.paymentMethod == 'PAY_AT_SHOWROOM'
+          )
+        );
+      allow update: if isAdmin() || customerCanCancelFrameOrder();
+      allow delete: if isAdmin();
+
+      match /statusHistory/{historyId} {
+        allow read: if isAdmin()
+          || customerOwnsOrder(get(/databases/$(database)/documents/frameOnlyOrders/$(orderId)).data);
+        allow write: if false;
+      }
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if isAdmin() || (customer() && resource.data.customerId == request.auth.uid);
+      allow create: if validLegacyCustomerCreate(request.resource.data.customerId, 'NEW_REQUEST');
+      allow update: if isAdmin() || customerCanCancelBooking() || customerCanRescheduleBooking();
+      allow delete: if isAdmin();
+    }
+
+    match /showroomBookings/{bookingId} {
+      allow read: if isAdmin() || (customer() && resource.data.customerId == request.auth.uid);
+      allow create: if validCustomerOrGuestCreate(['Pending', 'NEW_REQUEST'])
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 2
+        && request.resource.data.customerName.size() <= 80
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.matches('^\\+91[6-9][0-9]{9}$')
+        && request.resource.data.note is string
+        && request.resource.data.note.size() <= 500
+        && request.resource.data.frames is list
+        && request.resource.data.frames.size() > 0
+        && (
+          (
+            request.resource.data.preferredDate is string
+            && request.resource.data.preferredTime is string
+          )
+          || (
+            request.resource.data.requestedVisitDate is string
+            && request.resource.data.requestedTime is string
+          )
+        );
+      allow update: if isAdmin() || customerCanCancelBooking() || customerCanRescheduleBooking();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_visits/{visitId} {
+      allow read: if isAdmin()
+        || (customer() && (
+          ('userId' in resource.data && resource.data.userId == request.auth.uid)
+          || ('customerId' in resource.data && resource.data.customerId == request.auth.uid)
+        ));
+      allow create: if validCustomerCreate(request.auth.uid, 'NEW_REQUEST')
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 2
+        && request.resource.data.customerPhone is string
+        && request.resource.data.note is string
+        && request.resource.data.preferredDate is string
+        && request.resource.data.preferredTime is string
+        && request.resource.data.frames is list
+        && request.resource.data.frames.size() > 0;
+      allow update: if isAdmin() || customerCanCancelBooking() || customerCanRescheduleBooking();
+      allow delete: if isAdmin();
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if isAdmin()
+        || (customer() && (
+          ('userId' in resource.data && resource.data.userId == request.auth.uid)
+          || ('customerId' in resource.data && resource.data.customerId == request.auth.uid)
+        ));
+      allow create: if validCustomerCreate(request.auth.uid, 'REQUESTED')
+        && request.resource.data.patientName is string
+        && request.resource.data.patientName.size() >= 2
+        && request.resource.data.phone is string
+        && request.resource.data.requestedDate is string
+        && request.resource.data.timeSlot is string
+        && request.resource.data.notes is string;
+      allow update: if isAdmin() || customerCanCancelBooking() || customerCanRescheduleBooking();
+      allow delete: if isAdmin();
+    }
+
+    match /enquiries/{enquiryId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasAll([
+          'fullName', 'phone', 'message', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'fullName', 'phone', 'message', 'status', 'createdAt'
+        ])
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 1
+        && request.resource.data.fullName.size() <= 80
+        && request.resource.data.phone is string
+        && request.resource.data.phone.matches('^[0-9+() -]{10,18}$')
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 1
+        && request.resource.data.message.size() <= 2000
+        && request.resource.data.status == 'new'
+        && request.resource.data.createdAt == request.time;
+    }
+
+    match /settings/{settingId} {
+      allow read: if settingId == 'current';
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /showroomSettings/{settingId} {
+      allow read: if settingId == 'current' || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /siteSettings/{settingId} {
+      allow read: if settingId == 'current' || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /eyeCamps/{campId} {
+      allow read: if isAdmin() || resource.data.visible == true;
+      allow write: if isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if isAdmin() || resource.data.approved == true;
+      allow create: if request.resource.data.keys().hasOnly([
+          'userId', 'customerId', 'reviewType', 'customerName', 'comment', 'rating', 'approved', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'userId', 'customerId', 'reviewType', 'customerName', 'comment', 'rating', 'approved', 'createdAt'
+        ])
+        && customer()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.reviewType == 'STORE'
+        && request.resource.data.customerName
+          == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.fullName
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 2
+        && request.resource.data.customerName.size() <= 80
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() >= 3
+        && request.resource.data.comment.size() <= 500
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.approved == false
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    match /passwordResetRequests/{requestId} {
+      allow read, update: if isAdmin();
+      allow create, delete: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /authCredentials/{uid} {
+      allow read, write: if false;
+    }
+
+    match /phoneIndexes/{phoneHash} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /authRateLimits/{key} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

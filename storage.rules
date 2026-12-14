@@ -1,0 +1,66 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function admin() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['ADMIN', 'admin']
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status in ['active', 'ACTIVE'];
+    }
+
+    function published(collectionName, documentId) {
+      return firestore.get(
+        /databases/(default)/documents/$(collectionName)/$(documentId)
+      ).data.published == true;
+    }
+
+    function validImage() {
+      return request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+    }
+
+    function validVideo() {
+      return request.resource.size <= 200 * 1024 * 1024
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    match /frames/{asset=**} {
+      allow read: if true;
+      allow create, update: if admin() && validImage();
+      allow delete: if admin();
+    }
+
+    match /products/{asset=**} {
+      allow read: if true;
+      allow create, update: if admin() && validImage();
+      allow delete: if admin();
+    }
+
+    match /banners/{asset=**} {
+      allow read: if true;
+      allow create, update: if admin() && validImage();
+      allow delete: if admin();
+    }
+
+    match /camps/{asset=**} {
+      allow read: if true;
+      allow create, update: if admin() && validImage();
+      allow delete: if admin();
+    }
+
+    match /videos/{asset=**} {
+      allow read: if true;
+      allow create, update: if admin() && validVideo();
+      allow delete: if admin();
+    }
+
+    match /doctors/{doctorId}/{fileName} {
+      allow read: if published('doctors', doctorId) || admin();
+      allow create, update: if admin() && validImage();
+      allow delete: if admin();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

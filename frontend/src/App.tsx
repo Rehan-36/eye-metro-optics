@@ -65,7 +65,7 @@ function ProtectedAdminRoute() {
     void verifyAdminAccess().then((verified) => {
       if (!active) return;
       setAdminVerificationState(verified ? 'verified' : 'failed');
-      setAccessError(verified ? '' : 'Administrator authorization failed. Access was denied. Please sign in again.');
+      setAccessError('');
     });
     return () => {
       active = false;
@@ -100,7 +100,11 @@ function ProtectedAdminRoute() {
     }
   };
 
-  const verificationError = accessError || (authError && (!profile || loading) ? authError : '');
+  const verificationError = accessError || (
+    authError && (!profile || loading || adminVerificationState === 'failed')
+      ? authError
+      : ''
+  );
   if ((loading || adminVerificationState === 'pending')
     && !verificationTimedOut
     && !verificationError) {

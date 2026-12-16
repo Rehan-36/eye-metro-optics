@@ -35,6 +35,7 @@ import {
   PackageCheck,
   Pencil,
   Phone,
+  Play,
   Plus,
   Printer,
   Search,
@@ -54,6 +55,8 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { auth, db, firebaseApp, isFirebaseConfigured } from '@/lib/firebase';
 import { MediaUploadField } from '@/components/admin/MediaUploadField';
+import { VirtualTryOnManagement } from '@/components/admin/VirtualTryOnManagement';
+import { BulkFrameAddModal, type BulkFramePublishInput } from '@/components/admin/BulkFrameAddModal';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 import { formatInr } from '@/lib/utils';
 import {
@@ -65,7 +68,7 @@ import { resolvePublicImageUrl } from '@/data/doctors';
 import { normalizePhone } from '@/lib/auth';
 import { AdminDataManagerPage } from '@/pages/admin/AdminDataManagerPage';
 
-type AdminSection = 'overview' | 'visits' | 'appointments' | 'orders' | 'frames' | 'videos' | 'doctors' | 'offers' | 'enquiries' | 'settings' | 'customers' | 'camps' | 'reviews';
+type AdminSection = 'overview' | 'visits' | 'appointments' | 'orders' | 'frames' | 'virtualTryOn' | 'videos' | 'doctors' | 'offers' | 'enquiries' | 'settings' | 'customers' | 'camps' | 'reviews';
 type DateFilter = 'all' | 'today' | '7days' | '30days';
 type OrderFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'READY_OR_OUT' | 'DELIVERED' | 'CANCELLED';
 
@@ -203,6 +206,7 @@ const SECTIONS: Array<{ key: AdminSection; label: string; icon: typeof Activity 
   { key: 'appointments', label: 'Eye checkups', icon: Eye },
   { key: 'orders', label: 'Frame orders', icon: ShoppingBag },
   { key: 'frames', label: 'Eyewear catalog', icon: Glasses },
+  { key: 'virtualTryOn', label: 'Virtual Try-On', icon: Glasses },
   { key: 'videos', label: 'Videos & shorts', icon: Film },
   { key: 'doctors', label: 'Doctors', icon: ShieldCheck },
   { key: 'offers', label: 'Offers & Benefits', icon: CircleDollarSign },
@@ -915,6 +919,7 @@ export function AdminDashboardPage() {
   const [cancellingAdminOrder, setCancellingAdminOrder] = useState(false);
   const [orderCancelError, setOrderCancelError] = useState('');
   const [frameEditorOpen, setFrameEditorOpen] = useState(false);
+  const [bulkFrameEditorOpen, setBulkFrameEditorOpen] = useState(false);
   const [editingFrame, setEditingFrame] = useState<AdminRecord | null>(null);
   const [frameDraft, setFrameDraft] = useState<FrameDraft>(EMPTY_FRAME);
   const [savingFrame, setSavingFrame] = useState(false);
@@ -1354,8 +1359,159 @@ export function AdminDashboardPage() {
     setFrameEditorOpen(false);
   };
 
+  const publishBulkFrames = async (input: BulkFramePublishInput) => {
+    const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME?.trim();
+    const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET?.trim();
+    if (!cloudName || !uploadPreset) {
+      throw new Error('Cloudinary uploads are not configured. Contact the site administrator.');
+    }
+
+    const uploadedImages: Array<{ url: string; storagePath: string }> = new Array(input.items.length);
+    let nextImageIndex = 0;
+    const uploadWorker = async () => {
+      while (nextImageIndex < input.items.length) {
+        const index = nextImageIndex;
+        nextImageIndex += 1;
+        const item = input.items[index];
+        const safeName = item.file.name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '') || 'frame-image';
+        const publicId = `bulk-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}-${safeName.replace(/\.[^.]+$/, '')}`;
+        const formData = new FormData();
+        formData.append('file', item.file);
+        formData.append('upload_preset', uploadPreset);
+        formData.append('folder', 'frames');
+        formData.append('public_id', publicId);
+        let response: Response;
+        try {
+          response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+            method: 'POST',
+            body: formData,
+          });
+        } catch (error) {
+          logFirebaseError(`Could not upload bulk frame image ${item.file.name}`, error);
+          throw new Error(`Could not upload ${item.file.name}. Check your connection and retry.`);
+        }
+        let payload: { secure_url?: unknown; error?: { message?: unknown } };
+        try {
+          payload = await response.json() as typeof payload;
+        } catch {
+          throw new Error(`Cloudinary returned an unreadable response for ${item.file.name}.`);
+        }
+        if (!response.ok || typeof payload.secure_url !== 'string') {
+          throw new Error(typeof payload.error?.message === 'string'
+            ? `${item.file.name}: ${payload.error.message}`
+            : `Could not upload ${item.file.name}.`);
+        }
+        uploadedImages[index] = {
+          url: payload.secure_url,
+          storagePath: `frames/${publicId}`,
+        };
+      }
+    };
+
+    await Promise.all(Array.from(
+      { length: Math.min(4, input.items.length) },
+      () => uploadWorker(),
+    ));
+
+    const usedCodes = new Set(allFrameRecords.map((record) => text(record.frameCode).trim().toUpperCase()).filter(Boolean));
+    const batch = writeBatch(db);
+    const categories = frameCategorySelection(input.categories);
+    const supportsPrescription = categories.includes('Prescription Frames');
+    const primaryCategory = primaryFrameCategory(categories);
+    const audience = audienceForCategories(categories);
+    const eyewearType = eyewearTypeForCategories(categories);
+    const eyewearTypes = eyewearTypesForCategories(categories, supportsPrescription);
+    input.items.forEach((item, index) => {
+      const baseCode = item.frameCode.toUpperCase().replace(/[^A-Z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 32)
+        || `EMO-FRAME-${Date.now()}-${index + 1}`;
+      let frameCode = baseCode;
+      let suffix = 2;
+      while (usedCodes.has(frameCode)) {
+        frameCode = `${baseCode.slice(0, 27)}-${suffix}`;
+        suffix += 1;
+      }
+      usedCodes.add(frameCode);
+      const name = item.name.trim();
+      const slug = `${frameCode.toLowerCase()}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+      const image = uploadedImages[index];
+      const frameSize = audience === 'KIDS' ? 'SMALL' : 'MEDIUM';
+      const productRef = doc(collection(db, 'products'));
+      batch.set(productRef, {
+        frameCode,
+        name,
+        title: name,
+        slug,
+        brand: null,
+        primaryCategory,
+        categoryName: primaryCategory,
+        category: primaryCategory,
+        categories,
+        categorySlug: primaryCategory.toLowerCase().replace(/\s+/g, '-'),
+        audience,
+        eyewearType,
+        eyewearTypes,
+        supportsPrescription,
+        frameShape: '',
+        shape: '',
+        frameMaterial: '',
+        material: '',
+        frameColour: '',
+        color: '',
+        frameOnlyPriceInr: input.priceInr,
+        priceInr: input.priceInr,
+        frameSize,
+        stockStatus: 'AVAILABLE',
+        published: true,
+        collections: ['New Arrivals'],
+        isNewArrival: true,
+        isBestSeller: false,
+        isTrending: false,
+        isFeatured: false,
+        isVirtualTryOnEnabled: input.virtualTryOnEnabled,
+        isPremium: false,
+        isRecommended: true,
+        isSeasonal: false,
+        hasOffer: false,
+        popularityScore: 0,
+        lensesIncluded: false,
+        lensStartingPriceNote: null,
+        colourVariants: [],
+        imageUrl: image.url,
+        imageStoragePath: image.storagePath,
+        sideImageUrl: '',
+        sideImageStoragePath: '',
+        lifestyleImageUrl: '',
+        lifestyleImageStoragePath: '',
+        description: '',
+        images: [{
+          id: `${slug}-front`,
+          imageUrl: image.url,
+          storagePath: image.storagePath,
+          angleLabel: 'Front',
+          isPrimary: true,
+        }],
+        frameImages: [image.url],
+        dimensions: {
+          lensWidthMm: 52,
+          bridgeMm: 18,
+          templeLengthMm: 145,
+          frameWidthMm: frameSize === 'SMALL' ? 128 : 138,
+        },
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+    setBulkFrameEditorOpen(false);
+    setToast(`${input.items.length} frame${input.items.length === 1 ? '' : 's'} published to the catalog.`);
+  };
+
   const saveFrame = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
+    const configureVirtualTryOn = submitter instanceof HTMLButtonElement
+      && submitter.name === 'submitAction'
+      && submitter.value === 'configure-try-on';
     const price = Number(frameDraft.frameOnlyPriceInr);
     if (!Number.isFinite(price) || price < 450) {
       setActionError('Frame-only price must be at least ₹450.');
@@ -1475,8 +1631,10 @@ export function AdminDashboardPage() {
     };
 
     try {
+      let savedProduct: AdminRecord;
       if (editingFrame?._collection === 'products') {
         await updateDoc(doc(db, 'products', editingFrame.id), body);
+        savedProduct = { ...editingFrame, ...body, _collection: 'products' };
         setToast('Frame details updated.');
       } else if (editingFrame?._collection === 'frames') {
         const productRef = doc(collection(db, 'products'));
@@ -1484,10 +1642,20 @@ export function AdminDashboardPage() {
         migration.set(productRef, body);
         migration.delete(doc(db, 'frames', editingFrame.id));
         await migration.commit();
+        savedProduct = { ...editingFrame, ...body, id: productRef.id, _collection: 'products' };
         setToast('Frame details updated.');
       } else {
-        await addDoc(collection(db, 'products'), body);
+        const productRef = doc(collection(db, 'products'));
+        await setDoc(productRef, body);
+        savedProduct = { ...body, id: productRef.id, _collection: 'products' };
         setToast(keepFrameModalOpen ? 'Frame published. Ready for the next frame.' : 'Frame added to the catalog.');
+      }
+      if (configureVirtualTryOn) {
+        setEditingFrame(savedProduct);
+        setKeepFrameModalOpen(false);
+        setFrameEditorOpen(true);
+        setToast('Frame saved. Configure its Virtual Try-On asset below.');
+        return;
       }
       if (keepFrameModalOpen && !editingFrame) {
         const preservedCategories = [...frameDraft.categories];
@@ -2256,11 +2424,21 @@ export function AdminDashboardPage() {
               <FramesSection
                 loading={frames.loading}
                 onAdd={openNewFrame}
+                onBulkAdd={() => setBulkFrameEditorOpen(true)}
                 onDelete={(record) => void removeFrame(record)}
                 onDuplicate={duplicateFrame}
                 onEdit={openFrameEditor}
                 onToggle={(record, field, value) => void updateDocument(record, { [field]: value }, 'Catalog setting updated.')}
                 records={filteredFrames}
+              />
+            ) : null}
+
+            {activeSection === 'virtualTryOn' ? (
+              <VirtualTryOnManagement
+                adminName={user.displayName || user.email || user.uid}
+                products={allFrameRecords}
+                productsError={frames.error}
+                productsLoading={frames.loading}
               />
             ) : null}
 
@@ -2389,6 +2567,8 @@ export function AdminDashboardPage() {
 
       {frameEditorOpen ? (
         <FrameEditor
+          adminName={user.displayName || user.email || user.uid}
+          catalogRecord={editingFrame}
           draft={frameDraft}
           error={actionError}
           editing={Boolean(editingFrame)}
@@ -2421,6 +2601,14 @@ export function AdminDashboardPage() {
           onClose={closeFrameEditor}
           onSubmit={(event) => void saveFrame(event)}
           saving={savingFrame}
+        />
+      ) : null}
+
+      {bulkFrameEditorOpen ? (
+        <BulkFrameAddModal
+          existingFrameCodes={allFrameRecords.map((record) => text(record.frameCode))}
+          onClose={() => setBulkFrameEditorOpen(false)}
+          onPublish={publishBulkFrames}
         />
       ) : null}
 
@@ -3299,6 +3487,7 @@ function OrderUpdateModal({
   const [status, setStatus] = useState(() => getOrderEditStatus(order));
   const [expectedFulfillment, setExpectedFulfillment] = useState(text(order.expectedFulfillment));
   const [statusNote, setStatusNote] = useState(text(order.statusNote));
+  const lines = orderLines(order);
   useEffect(() => {
     setStatus(getOrderEditStatus(order));
     setExpectedFulfillment(text(order.expectedFulfillment));
@@ -3326,6 +3515,48 @@ function OrderUpdateModal({
         <p className="text-sm text-[#625E56]">
           {orderCode(order)} · {text(order.customerName) || 'Customer'} · {handoverLabel(order)}
         </p>
+        <section className="space-y-3 rounded-xl border border-[#E8E3DB] bg-[#FBFAF8] p-3 text-xs">
+          <h3 className="font-semibold text-[#302D27]">Complete order details</h3>
+          <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+            <p><span className="text-[#77736B]">Customer: </span>{text(order.customerName ?? order.fullName) || 'Not provided'}</p>
+            <p><span className="text-[#77736B]">Phone: </span>{text(order.customerPhone ?? order.phone) || 'Not provided'}</p>
+            <p className="break-all sm:col-span-2"><span className="text-[#77736B]">Email: </span>{text(order.customerEmail ?? order.email) || 'Not provided'}</p>
+            <p><span className="text-[#77736B]">Fulfillment: </span>{handoverLabel(order)}</p>
+            <p><span className="text-[#77736B]">Payment: </span>{paymentMethodLabel(order)}</p>
+          </div>
+          {homeDelivery ? (
+            <div className="rounded-lg bg-white p-2.5">
+              <p className="font-medium text-[#77736B]">Delivery address</p>
+              <p className="mt-1 break-words text-[#302D27]">{text(order.deliveryAddress) || 'Not provided'}</p>
+              <p className="mt-1 text-[#5D5951]">Landmark: {text(order.landmark) || 'Not provided'}</p>
+            </div>
+          ) : null}
+          <div className="space-y-2 border-t border-[#E8E3DB] pt-2">
+            {lines.map((line, index) => {
+              const quantity = Number(line.quantity ?? order.quantity ?? 1);
+              const lineTotal = Number(line.totalInr);
+              const unitPrice = Number(
+                line.unitPriceInr
+                  ?? order.frameOnlyPriceInr
+                  ?? (Number.isFinite(lineTotal) && quantity > 0 ? lineTotal / quantity : 0),
+              );
+              return (
+                <div className="flex flex-wrap items-start justify-between gap-2" key={`${text(line.frameCode ?? line.name)}-${index}`}>
+                  <div>
+                    <p className="font-medium text-[#302D27]">{text(line.name ?? line.productName ?? order.productName) || 'Frame'}</p>
+                    <p className="mt-0.5 text-[#77736B]">Code: {text(line.frameCode ?? order.frameCode) || '—'} · Qty: {quantity}</p>
+                    <p className="mt-0.5 text-[#77736B]">Unit price: {formatInr(Number.isFinite(unitPrice) ? unitPrice : 0)}</p>
+                  </div>
+                  <p className="font-medium text-[#302D27]">{formatInr(Number.isFinite(lineTotal) && lineTotal > 0 ? lineTotal : unitPrice * quantity)}</p>
+                </div>
+              );
+            })}
+            <div className="flex justify-between border-t border-[#E8E3DB] pt-2 font-semibold text-[#302D27]">
+              <span>Total amount</span>
+              <span>{formatInr(orderTotal(order))}</span>
+            </div>
+          </div>
+        </section>
         <label className="block space-y-1.5 text-xs font-medium text-[#504D46]">
           Order status
           <select
@@ -3625,6 +3856,7 @@ function OrderActions({
 function FramesSection({
   loading,
   onAdd,
+  onBulkAdd,
   onDelete,
   onDuplicate,
   onEdit,
@@ -3633,6 +3865,7 @@ function FramesSection({
 }: {
   loading: boolean;
   onAdd: () => void;
+  onBulkAdd: () => void;
   onDelete: (record: AdminRecord) => void;
   onDuplicate: (record: AdminRecord) => void;
   onEdit: (record: AdminRecord) => void;
@@ -3642,7 +3875,12 @@ function FramesSection({
   return (
     <section className="rounded-2xl border border-[#E9E4DC] bg-white shadow-[0_6px_24px_-18px_rgba(20,20,19,0.25)]">
       <SectionHeading
-        action={<Button onClick={onAdd} size="sm"><Plus className="h-3.5 w-3.5" /> Add Frame</Button>}
+        action={(
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={onAdd} size="sm"><Plus className="h-3.5 w-3.5" /> Add Frame</Button>
+            <Button onClick={onBulkAdd} size="sm" variant="outline">Batch Add</Button>
+          </div>
+        )}
         count={loading ? 'Loading' : records.length}
         description="Manage Men, Women, and Kids tags, frame categories, pricing, availability, and Virtual Try-On media."
         icon={<Glasses className="h-4 w-4" />}
@@ -4164,6 +4402,25 @@ function ReviewsSection({
   );
 }
 
+function getAdminVideoThumbnail(videoUrl: string, thumbnailUrl: string): string {
+  if (thumbnailUrl) return resolvePublicImageUrl(thumbnailUrl);
+  try {
+    const url = new URL(videoUrl);
+    const isYouTube = url.hostname === 'youtu.be'
+      || url.hostname === 'youtube.com'
+      || url.hostname.endsWith('.youtube.com');
+    if (!isYouTube) return '';
+    const videoId = url.hostname === 'youtu.be'
+      ? url.pathname.slice(1)
+      : url.searchParams.get('v') ?? url.pathname.match(/\/(?:embed|shorts)\/([^/]+)/)?.[1];
+    return videoId && /^[\w-]{11}$/.test(videoId)
+      ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 function VideosSection({
   loading,
   onAdd,
@@ -4194,21 +4451,37 @@ function VideosSection({
         <div className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">
           {records.map((record, index) => {
             const uploaded = record.platform === 'UPLOAD' || text(record.storagePath) !== '';
-            const videoUrl = text(record.videoUrl ?? record.storageUrl);
+            const videoUrl = text(record.videoUrl) || text(record.storageUrl);
+            const title = text(record.title) || text(record.description ?? record.caption) || 'Title not set';
+            const thumbnailUrl = getAdminVideoThumbnail(videoUrl, text(record.thumbnailUrl));
             return (
               <article className="overflow-hidden rounded-2xl border border-[#EAE5DC] bg-white" key={record.id}>
                 <div className="relative aspect-video bg-[#171714]">
                   {uploaded && videoUrl ? (
-                    <video className="h-full w-full object-contain" controls preload="metadata" src={videoUrl} />
-                  ) : text(record.thumbnailUrl) ? (
-                    <a className="flex h-full w-full items-center justify-center" href={videoUrl} rel="noreferrer" target="_blank">
-                            <img alt="" className="h-full w-full object-cover" src={resolvePublicImageUrl(text(record.thumbnailUrl))} />
-                      <span className="absolute rounded-full bg-[#141413]/80 px-3 py-1.5 text-xs font-semibold text-white">Open linked reel</span>
+                    <video
+                      className="h-full w-full object-contain"
+                      controls
+                      playsInline
+                      poster={thumbnailUrl || undefined}
+                      preload="metadata"
+                      src={videoUrl}
+                    />
+                  ) : thumbnailUrl ? (
+                    <a className="relative flex h-full w-full items-center justify-center" href={videoUrl} rel="noreferrer" target="_blank">
+                      <img alt="" className="h-full w-full object-cover" src={thumbnailUrl} />
+                      <span className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/85 to-transparent px-3 pb-3 pt-8 text-sm font-semibold text-white">{title}</span>
+                      <span className="absolute right-3 top-3 rounded-full bg-[#141413]/80 px-3 py-1.5 text-xs font-semibold text-white">Open video</span>
                     </a>
                   ) : (
-                    <a className="flex h-full items-center justify-center text-xs font-semibold text-white underline" href={videoUrl} rel="noreferrer" target="_blank">
-                      Open linked reel
-                    </a>
+                    videoUrl ? (
+                      <a className="flex h-full flex-col items-center justify-center gap-2 bg-[#2B211B] px-4 text-center text-white transition hover:bg-[#3C2D24]" href={videoUrl} rel="noreferrer" target="_blank">
+                        <Play aria-hidden="true" className="h-6 w-6 fill-current" />
+                        <span className="line-clamp-2 text-sm font-semibold">{title}</span>
+                        <span className="text-[10px] uppercase tracking-wider text-white/75">Open video</span>
+                      </a>
+                    ) : (
+                      <div className="flex h-full items-center justify-center px-4 text-center text-xs text-white/75">Add a video URL to preview this entry</div>
+                    )
                   )}
                   <span className={`absolute left-3 top-3 rounded-full px-2.5 py-1 text-[10px] font-semibold ${record.published === false ? 'bg-white/90 text-[#77736B]' : 'bg-emerald-100 text-emerald-900'}`}>
                     {record.published === false ? 'Hidden' : 'Published'}
@@ -4217,7 +4490,7 @@ function VideosSection({
                 <div className="space-y-3 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <h3 className="truncate font-serif text-lg font-semibold text-[#25241F]">{text(record.title) || 'Untitled video'}</h3>
+                      <h3 className="truncate font-serif text-lg font-semibold text-[#25241F]">{title}</h3>
                       <p className="mt-1 line-clamp-2 text-xs leading-5 text-[#77736B]">{text(record.description) || 'No caption added.'}</p>
                     </div>
                     <span className="rounded-full bg-[#F4F1EB] px-2 py-1 text-[9px] font-semibold text-[#716D65]">                    {text(record.category) || 'SHOWROOM'} · {text(record.platform) || 'UPLOAD'}</span>
@@ -4432,7 +4705,7 @@ function VideoEditor({
             />
           ) : (
             <label className="block min-w-0 space-y-1.5 text-xs font-medium text-[#504D46]">
-              Instagram Reel / YouTube Video / Direct video URL
+              Instagram link / YouTube video / Direct video URL
               <input
                 className="h-11 w-full min-w-0 rounded-xl border border-[#E4DED5] bg-white px-3 text-sm"
                 onChange={(event) => onChange('videoUrl', event.target.value)}
@@ -4441,7 +4714,7 @@ function VideoEditor({
                 type="text"
                 value={draft.videoUrl}
               />
-              <span className="block text-[10px] font-normal text-[#8D887E]">Instagram Reels, YouTube videos/Shorts, and direct MP4/WebM URLs are supported.</span>
+              <span className="block text-[10px] font-normal text-[#8D887E]">Instagram links, YouTube videos/Shorts, and direct MP4/WebM URLs are supported.</span>
               {draft.videoUrl.trim() ? (
                 <div className="mt-2 flex min-h-20 min-w-0 items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3">
                   <div className="min-w-0">
@@ -4580,6 +4853,8 @@ function CampEditor({
 }
 
 function FrameEditor({
+  adminName,
+  catalogRecord,
   draft,
   error,
   editing,
@@ -4596,6 +4871,8 @@ function FrameEditor({
   onSubmit,
   saving,
 }: {
+  adminName: string;
+  catalogRecord: AdminRecord | null;
   draft: FrameDraft;
   error: string;
   editing: boolean;
@@ -4667,12 +4944,23 @@ function FrameEditor({
     </label>
   );
 
+  const virtualTryOnProduct = catalogRecord?._collection === 'products'
+    ? {
+        ...catalogRecord,
+        name: draft.name,
+        title: draft.name,
+        frameCode: draft.frameCode,
+        imageUrl: draft.imageUrl,
+        isVirtualTryOnEnabled: draft.isVirtualTryOnEnabled,
+      }
+    : null;
+
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#141413]/60 p-3 backdrop-blur-sm sm:p-6" onMouseDown={(event) => {
       if (event.target === event.currentTarget && !saving) onClose();
     }}>
-      <form className="flex h-[94vh] max-h-[760px] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-[#E4DED5] bg-[#FAF7F2] shadow-[0_24px_70px_-36px_rgba(20,20,19,0.45)]" onSubmit={onSubmit}>
-        <div className="z-10 flex shrink-0 items-start justify-between gap-4 border-b border-[#E9E4DC] bg-[#FAF8F5] px-5 py-4 sm:px-7">
+      <form className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#E4DED5] bg-[#FAF7F2] shadow-[0_24px_70px_-36px_rgba(20,20,19,0.45)]" onSubmit={onSubmit}>
+        <div className="z-10 flex shrink-0 items-start justify-between gap-4 border-b border-[#E9E4DC] bg-[#FAF8F5] px-4 py-3 sm:px-5">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#96774A]">Catalog editor</p>
             <h2 className="mt-1 font-serif text-2xl font-semibold text-[#1D1C19]">{editing ? 'Edit frame' : 'Add a new frame'}</h2>
@@ -4682,65 +4970,39 @@ function FrameEditor({
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="grid min-w-0 gap-6 p-5 sm:p-7 lg:grid-cols-[minmax(0,1fr)_260px]">
-          <div className="min-w-0 space-y-5">
+          <div className="grid min-w-0 items-start gap-4 p-4 sm:p-5 md:grid-cols-[minmax(0,1fr)_190px]">
+          <div className="min-w-0 space-y-3">
             {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800">{error}</p> : null}
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-[0.13em] text-[#817B70]">Essential details</h3>
-              <div className="mt-3">
-                <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8D887E]">Quick presets</p>
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    { label: 'Kids Frames', categories: ['Kids', 'Eyeglasses'] },
-                    { label: 'Women Sunglasses', categories: ['Women', 'Sunglasses'] },
-                    { label: 'Men Prescription', categories: ['Men', 'Prescription Frames', 'Eyeglasses'] },
-                    { label: 'Trending New Arrival', categories: [], highlights: ['isTrending', 'isNewArrival'] },
-                  ].map((preset) => (
-                    <button
-                      className="rounded-full border border-[#DDD5C8] bg-white px-3 py-2 text-[11px] font-semibold text-[#68645C] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#CDB184] hover:bg-[#FAF7F2]"
-                      key={preset.label}
-                      onClick={() => {
-                        if ('categories' in preset) {
-                          preset.categories.forEach((category) => onCategoryChange(category, true));
-                        }
-                        if (Array.isArray(preset.highlights)) {
-                          preset.highlights.forEach((key) => onChange(key as FrameDraftField, true));
-                        }
-                      }}
-                      type="button"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
                 {textField('name', 'Frame Name', { required: true })}
                 {textField('frameCode', 'Frame Code (leave blank to auto-generate)')}
-                {textField('frameOnlyPriceInr', 'Frame-Only Price (₹)', { type: 'number', min: '450', required: true })}
-                {selectField('stockStatus', 'Availability status', ['AVAILABLE', 'UNAVAILABLE'])}
+                <div className="sm:col-span-2">
+                  {textField('frameOnlyPriceInr', 'Frame-Only Price (₹)', { type: 'number', min: '450', required: true })}
+                </div>
                 <fieldset className="sm:col-span-2">
-                  <legend className="text-xs font-medium text-[#504D46]">Category</legend>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                  <legend className="text-xs font-medium text-[#504D46]">Frame type</legend>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {(['Eyeglasses', 'Sunglasses', 'Prescription Frames', 'Fashion Frames', 'Premium Frames'] as const).map((category) => (
-                      <label className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-2 text-xs font-medium ${draft.categories.includes(category) ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={category}>
+                      <label className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium ${draft.categories.includes(category) ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={category}>
                         <input checked={draft.categories.includes(category)} className="h-3.5 w-3.5 accent-[#80643A]" onChange={(event) => onCategoryChange(category, event.target.checked)} type="checkbox" />
-                        {category}
+                        {category === 'Prescription Frames' ? 'Prescription' : category}
                       </label>
                     ))}
                   </div>
                 </fieldset>
                 <fieldset className="sm:col-span-2">
-                  <legend className="text-xs font-medium text-[#504D46]">Gender</legend>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                  <legend className="text-xs font-medium text-[#504D46]">Audience</legend>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {(['Men', 'Women', 'Kids'] as const).map((category) => (
-                      <label className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-2 text-xs font-medium ${draft.categories.includes(category) ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={category}>
+                      <label className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium ${draft.categories.includes(category) ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={category}>
                         <input checked={draft.categories.includes(category)} className="h-3.5 w-3.5 accent-[#80643A]" onChange={(event) => onCategoryChange(category, event.target.checked)} type="checkbox" />
                         {category}
                       </label>
                     ))}
+                    <span className="self-center text-[10px] text-[#8D887E]">None selected = Unisex</span>
                   </div>
-                  <p className="mt-2 text-[10px] text-[#8D887E]">Select Men, Women, or Kids; leave all unselected for Unisex frames.</p>
                 </fieldset>
                 <div className="sm:col-span-2">
                   <MediaUploadField
@@ -4749,27 +5011,44 @@ function FrameEditor({
                     kind="image"
                     label="Main frame image (Required)"
                     onChange={onImageChange}
+                    showEmptyPreview={false}
                     storagePath={draft.imageStoragePath}
                     url={draft.imageUrl}
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  {toggleField('isVirtualTryOnEnabled', 'Enable Virtual Try-On')}
-                  <label className="mt-3 block space-y-1.5 text-xs font-medium text-[#504D46]">
-                    Virtual Try-On fit size
-                    <select
-                      className="h-10 w-full rounded-xl border border-[#E4DED5] bg-white px-3 text-sm outline-none focus:border-[#A98550] focus:ring-2 focus:ring-[#A98550]/10"
-                      onChange={(event) => onChange('frameSize', event.target.value)}
-                      value={draft.frameSize}
-                    >
-                      <option value="SMALL">Small / Kids</option>
-                      <option value="MEDIUM">Medium</option>
-                      <option value="LARGE">Large</option>
-                    </select>
-                    <span className="block text-[10px] font-normal text-[#8D887E]">
-                      Used for approximate fit guidance. The frame photo is used directly in the live preview.
-                    </span>
-                  </label>
+                  {virtualTryOnProduct ? (
+                    <details className="overflow-hidden rounded-2xl border border-[#E6E0D7] bg-white">
+                      <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-[#504D46]">
+                        Virtual Try-On assets
+                        <span className="mt-1 block text-[10px] font-normal text-[#8D887E]">
+                          Upload a PNG or GLB, preview calibration, and approve it here or from the Virtual Try-On tab.
+                        </span>
+                      </summary>
+                      <div className="border-t border-[#EEE9E1] p-3">
+                        <VirtualTryOnManagement
+                          adminName={adminName}
+                          embedded
+                          products={[virtualTryOnProduct]}
+                        />
+                      </div>
+                    </details>
+                  ) : (
+                    <div className="rounded-2xl border border-[#E6E0D7] bg-white p-4">
+                      <p className="text-xs font-semibold text-[#504D46]">Virtual Try-On PNG / GLB (optional)</p>
+                      <p className="mt-1 text-[10px] leading-5 text-[#8D887E]">
+                        Save the frame first to enable its upload picker. This editor will stay open so you can add and approve the asset next.
+                      </p>
+                      <button
+                        className="mt-3 inline-flex min-h-9 items-center rounded-full bg-[#80643A] px-4 text-xs font-semibold text-white hover:bg-[#6D542F]"
+                        name="submitAction"
+                        type="submit"
+                        value="configure-try-on"
+                      >
+                        Save frame &amp; add VTO asset
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -4781,13 +5060,29 @@ function FrameEditor({
                 type="button"
               >
                 <span>
-                  <span className="block text-xs font-semibold text-[#504D46]">More tags & details</span>
-                  <span className="mt-1 block text-[10px] text-[#8D887E]">Collections, measurements, and extra media</span>
+                  <span className="block text-xs font-semibold text-[#504D46]">More options</span>
+                  <span className="mt-1 block text-[10px] text-[#8D887E]">Categories, audience, availability, measurements, and extra media</span>
                 </span>
                 <ChevronDown className={`h-4 w-4 transition ${advancedOpen ? 'rotate-180' : ''}`} />
               </button>
               {advancedOpen ? (
                 <div className="space-y-4 border-t border-[#EEE9E1] p-4">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {selectField('stockStatus', 'Availability status', ['AVAILABLE', 'UNAVAILABLE'])}
+                    <label className="block space-y-1.5 text-xs font-medium text-[#504D46]">
+                      Virtual Try-On fit size
+                      <select
+                        className="h-10 w-full rounded-xl border border-[#E4DED5] bg-white px-3 text-sm outline-none focus:border-[#A98550] focus:ring-2 focus:ring-[#A98550]/10"
+                        onChange={(event) => onChange('frameSize', event.target.value)}
+                        value={draft.frameSize}
+                      >
+                        <option value="SMALL">Small / Kids</option>
+                        <option value="MEDIUM">Medium</option>
+                        <option value="LARGE">Large</option>
+                      </select>
+                    </label>
+                  </div>
+                  {toggleField('isVirtualTryOnEnabled', 'Enable Virtual Try-On')}
                   <fieldset>
                     <legend className="text-xs font-medium text-[#504D46]">Storefront tags</legend>
                     <div className="mt-2 flex flex-wrap gap-2">
@@ -4802,9 +5097,9 @@ function FrameEditor({
                   <div className="grid gap-3 sm:grid-cols-2">
                     {textField('frameShape', 'Shape')}
                     {textField('frameColour', 'Colour')}
+                    {textField('brand', 'Brand')}
+                    {textField('frameMaterial', 'Frame material')}
                   </div>
-                  {textField('brand', 'Brand')}
-                  {textField('frameMaterial', 'Frame material')}
                   <label className="flex items-center justify-between gap-3 rounded-xl border border-[#EAE5DC] bg-white px-3 py-3 text-xs font-medium text-[#4C4942]">
                     <span>Supports prescription lenses</span>
                     <input checked={draft.supportsPrescription} className="h-4 w-4 accent-[#80643A]" onChange={(event) => onSupportsPrescriptionChange(event.target.checked)} type="checkbox" />
@@ -4848,30 +5143,30 @@ function FrameEditor({
               ) : null}
             </div>
           </div>
-          <aside className="w-full min-w-0 space-y-4 lg:sticky lg:top-0 lg:w-[260px] lg:self-start">
+          <aside className="hidden w-full min-w-0 space-y-3 md:sticky md:top-0 md:block md:w-[190px] md:self-start">
             <div className="w-full overflow-hidden rounded-2xl border border-[#E6E0D7] bg-white">
-              <div className="aspect-[4/3] bg-[#F2EFE9]">
+              <div className="h-28 bg-[#F2EFE9]">
                 {draft.imageUrl ? (
-                  <img alt="Frame preview" className="h-full w-full object-cover" src={draft.imageUrl} />
+                  <img alt="Frame preview" className="h-full w-full object-contain p-2" src={draft.imageUrl} />
                 ) : (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-[#A59F93]">
-                    <ImagePlus className="h-7 w-7" />
-                    <span className="text-[10px]">Image preview</span>
+                  <div className="flex h-full flex-col items-center justify-center gap-1 text-[#A59F93]">
+                    <ImagePlus className="h-5 w-5" />
+                    <span className="text-[9px]">Preview appears after upload</span>
                   </div>
                 )}
               </div>
-              <div className="p-3.5">
+              <div className="p-3">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#98794C]">{draft.frameCode || 'FRAME CODE'}</p>
                 <p className="mt-1 font-serif text-lg font-semibold text-[#282722]">{draft.name || 'Frame name'}</p>
                 <p className="mt-1 text-xs text-[#77736B]">{draft.frameShape || 'Shape'} · {draft.frameColour || 'Colour'}</p>
-                <p className="mt-3 border-t border-[#F0ECE5] pt-3 text-sm font-semibold">{formatInr(Number(draft.frameOnlyPriceInr) || 0)}</p>
+                <p className="mt-2 border-t border-[#F0ECE5] pt-2 text-sm font-semibold">{formatInr(Number(draft.frameOnlyPriceInr) || 0)}</p>
               </div>
             </div>
             <p className="text-[10px] leading-5 text-[#89847B]">New frames are saved to the active Firestore catalog and appear on the storefront when published.</p>
           </aside>
           </div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[#E9E4DC] bg-[#FAF8F5] px-4 py-3 sm:px-7">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[#E9E4DC] bg-[#FAF8F5] px-4 py-2.5 sm:px-5">
           {!editing ? (
             <label className="mr-auto flex cursor-pointer items-center gap-2 text-[11px] font-medium text-[#68645C]">
               <input

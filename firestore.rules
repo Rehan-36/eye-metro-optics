@@ -12,7 +12,8 @@ service cloud.firestore {
 
     function activeProfile(uid) {
       return exists(/databases/$(database)/documents/users/$(uid))
-        && get(/databases/$(database)/documents/users/$(uid)).data.status in ['active', 'ACTIVE'];
+        && get(/databases/$(database)/documents/users/$(uid)).data.status is string
+        && get(/databases/$(database)/documents/users/$(uid)).data.status.matches('(?i)^\\s*active\\s*$');
     }
 
     function customer() {
@@ -35,11 +36,12 @@ service cloud.firestore {
         && request.auth.uid == '3qslCSeCdVaD4tJnMnWnoXBGelf2'
         && request.auth.token.email == 'rehanshaikh91632@gmail.com'
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.uid == request.auth.uid
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email == 'rehanshaikh91632@gmail.com'
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.authEmail == 'rehanshaikh91632@gmail.com'
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE';
+        && (
+          !('uid' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.uid == request.auth.uid
+        )
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'ADMIN']
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status in ['ACTIVE', 'active'];
     }
 
     function publishedCatalogItem() {
@@ -198,6 +200,12 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.priceInr
               == request.resource.data.frameOnlyPriceInr
           )
+          || (
+            'price' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.price is number
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.price
+              == request.resource.data.frameOnlyPriceInr
+          )
         )
         && (
           !('stockStatus' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data)
@@ -215,6 +223,12 @@ service cloud.firestore {
           || (
             'priceInr' in get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data
             && get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.priceInr
+              == request.resource.data.frameOnlyPriceInr
+          )
+          || (
+            'price' in get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.price is number
+            && get(/databases/$(database)/documents/frames/$(request.resource.data.productId)).data.price
               == request.resource.data.frameOnlyPriceInr
           )
         )
@@ -300,6 +314,44 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if publishedCatalogItem() || isAdmin();
       allow write: if isAdmin();
+    }
+
+    match /virtualTryOnAssets/{assetId} {
+      allow get, list: if isAdmin()
+        || (
+          resource.data.status == 'APPROVED'
+        );
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasAll(['productId', 'kind', 'url', 'status'])
+        && request.resource.data.keys().hasOnly([
+          'productId', 'productName', 'productCode', 'kind', 'url', 'previewUrl',
+          'previewStoragePath', 'storagePath', 'calibration', 'status', 'createdBy', 'createdAt',
+          'updatedAt', 'approvedBy', 'approvedAt', 'rejectedBy', 'rejectedAt',
+          'rejectionReason', 'failureReason'
+        ])
+        && request.resource.data.productId is string
+        && request.resource.data.productId.size() > 0
+        && request.resource.data.kind in ['PNG', 'GLB']
+        && request.resource.data.status in [
+          'PROCESSING', 'NEEDS_REVIEW', 'APPROVED', 'REJECTED', 'FAILED', 'DISABLED'
+        ]
+        && request.resource.data.url is string
+        && request.resource.data.url.size() <= 2048;
+      allow update: if isAdmin()
+        && request.resource.data.productId == resource.data.productId
+        && request.resource.data.kind == resource.data.kind
+        && request.resource.data.keys().hasOnly([
+          'productId', 'productName', 'productCode', 'kind', 'url', 'previewUrl',
+          'previewStoragePath', 'storagePath', 'calibration', 'status', 'createdBy', 'createdAt',
+          'updatedAt', 'approvedBy', 'approvedAt', 'rejectedBy', 'rejectedAt',
+          'rejectionReason', 'failureReason'
+        ])
+        && request.resource.data.status in [
+          'PROCESSING', 'NEEDS_REVIEW', 'APPROVED', 'REJECTED', 'FAILED', 'DISABLED'
+        ]
+        && request.resource.data.url is string
+        && request.resource.data.url.size() <= 2048;
+      allow delete: if isAdmin();
     }
 
     match /frames/{frameId} {

@@ -200,7 +200,7 @@ export function Header() {
             <button
               type="button"
               onClick={() => setIsTrayOpen(true)}
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D5C5AA] bg-[#EAE0CE] text-xs font-medium text-charcoal-800 transition hover:border-charcoal-900/30 sm:h-10 sm:w-auto sm:gap-1.5 sm:px-3"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D5C5AA] bg-white text-xs font-medium text-charcoal-800 transition hover:border-charcoal-900/30 hover:bg-[#FCFBF8] sm:h-10 sm:w-auto sm:gap-1.5 sm:px-3"
               aria-label="My Selected Frames for showroom visit"
             >
               <Briefcase className="h-4 w-4 shrink-0" />
@@ -214,7 +214,7 @@ export function Header() {
 
             <Link
               to="/wishlist"
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D5C5AA] bg-[#EAE0CE] text-charcoal-800 transition hover:border-charcoal-900/30 sm:h-10 sm:w-10"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D5C5AA] bg-white text-charcoal-800 transition hover:border-charcoal-900/30 hover:bg-[#FCFBF8] sm:h-10 sm:w-10"
               aria-label="Wishlist"
             >
               <Heart className="h-4 w-4 shrink-0" />

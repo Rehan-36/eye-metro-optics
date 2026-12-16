@@ -123,6 +123,7 @@ export function EyeCheckupPage() {
       } catch (storageError) {
         console.error('Could not clear the confirmed eye checkup draft', storageError);
       }
+      setValues(emptyDraft);
       setConfirmation('Your booking request is confirmed. The showroom will contact you to finalize the appointment.');
     } catch (submitError) {
       logFirebaseError('Could not save eye checkup appointment to Firestore', submitError);
@@ -141,6 +142,22 @@ export function EyeCheckupPage() {
           Choose a preferred date and time, and tell us what you need. You can complete the form first; sign-in is only needed to confirm your request.
         </p>
 
+        {confirmation ? (
+          <section aria-labelledby="checkup-confirmed-title" className="mt-7 space-y-4 rounded-3xl border border-sage-600/20 bg-white p-6 text-center shadow-subtle sm:p-8" role="status">
+            <div aria-hidden="true" className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-sage-100 text-2xl font-semibold text-sage-800">✓</div>
+            <div>
+              <h2 className="font-display text-2xl font-semibold text-charcoal-950" id="checkup-confirmed-title">Booking Confirmed</h2>
+              <p className="mt-2 text-sm leading-relaxed text-charcoal-600">{confirmation}</p>
+            </div>
+            <Button onClick={() => {
+              setValues(emptyDraft);
+              setError('');
+              setConfirmation('');
+            }} type="button">
+              Book another checkup
+            </Button>
+          </section>
+        ) : (
         <form onSubmit={submit} className="mt-7 space-y-5 rounded-3xl border border-ivory-300 bg-white p-6 shadow-subtle sm:p-8">
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block space-y-1.5 text-sm font-medium text-charcoal-800">
@@ -209,15 +226,15 @@ export function EyeCheckupPage() {
           </label>
 
           {error ? <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p> : null}
-          {confirmation ? <p role="status" className="rounded-xl bg-sage-100 px-4 py-3 text-sm text-sage-800">{confirmation}</p> : null}
 
-          <Button className="w-full" disabled={busy || loading || Boolean(confirmation)} size="lg" type="submit">
+          <Button className="w-full" disabled={busy || loading} size="lg" type="submit">
             {busy ? 'Confirming...' : profile?.role === 'CUSTOMER' ? 'Confirm Booking' : 'Sign in to Confirm Booking'}
           </Button>
           <p className="text-center text-xs text-charcoal-500">
             Prefer to explore first? <Link className="font-medium text-bronze-700 hover:underline" to="/eye-care">Back to Eye Care</Link>
           </p>
         </form>
+        )}
       </div>
     </div>
   );

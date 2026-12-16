@@ -1,3 +1,5 @@
+import type { VirtualTryOnAsset, VirtualTryOnConfiguration } from '@/types/virtualTryOn';
+
 export type AudienceGender = 'MEN' | 'WOMEN' | 'KIDS' | 'UNISEX';
 
 export type EyewearType =
@@ -40,6 +42,9 @@ export interface Product {
   frameMaterial: string;
   frameColour: string;
   colourVariants: string[];
+  glbUrl?: string | null;
+  virtualTryOn?: VirtualTryOnConfiguration | null;
+  virtualTryOnAssets?: VirtualTryOnAsset[];
   dimensions: FrameDimensions;
   frameSize?: FrameSize;
   frameOnlyPriceInr: number;

@@ -20,7 +20,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useStorefront } from '@/context/StorefrontContext';
-import { ADMIN_EMAIL, isConfiguredAdminIdentity } from '@/lib/adminIdentity';
+import { ADMIN_EMAIL, ADMIN_UID, isConfiguredAdminIdentity } from '@/lib/adminIdentity';
 import { auth, db, ensureAuthPersistence, isFirebaseConfigured } from '@/lib/firebase';
 import {
   clearFailedLogins,
@@ -117,35 +117,66 @@ function profileLoginError(code: string, message: string): Error & { code: strin
 }
 
 async function verifyAdminProfile(user: User): Promise<void> {
-  if (!isConfiguredAdminIdentity(user.uid, user.email)) {
+  const authUidMatch = user.uid === ADMIN_UID;
+  const authEmailMatch = user.email?.trim().toLowerCase() === ADMIN_EMAIL;
+  if (!authUidMatch || !authEmailMatch) {
+    const diagnostic = `Admin verification failed: ${JSON.stringify({
+      uidMatch: authUidMatch,
+      emailMatch: authEmailMatch,
+      profile: 'not checked',
+    })}`;
+    console.error(diagnostic);
     throw profileLoginError(
       'firestore/profile-admin-denied',
-      'Administrator access is limited to the configured account.',
+      diagnostic,
     );
   }
   let snapshot;
   try {
     snapshot = await getDoc(doc(db, 'users', user.uid));
   } catch (error) {
-    throw error;
+    const code = typeof error === 'object' && error !== null && 'code' in error
+      ? String(error.code)
+      : 'unknown';
+    const diagnostic = `Admin verification failed: ${JSON.stringify({
+      uidMatch: authUidMatch,
+      emailMatch: authEmailMatch,
+      profileRead: 'denied',
+      firestoreCode: code,
+    })}`;
+    console.error(diagnostic, error);
+    throw profileLoginError('firestore/profile-read-denied', diagnostic);
   }
   if (!snapshot.exists()) {
+    const diagnostic = `Admin verification failed: ${JSON.stringify({
+      uidMatch: authUidMatch,
+      emailMatch: authEmailMatch,
+      profileExists: false,
+    })}`;
+    console.error(diagnostic);
     throw profileLoginError(
       'firestore/profile-not-found',
-      'Firestore users/{uid} profile check failed: administrator profile was not found.',
+      diagnostic,
     );
   }
   const data = snapshot.data();
-  if (
-    data.uid !== user.uid
-    || String(data.email ?? '').trim().toLowerCase() !== ADMIN_EMAIL
-    || String(data.authEmail ?? '').trim().toLowerCase() !== ADMIN_EMAIL
-    || normalizedUserRole(data.role, user.uid, user.email) !== 'ADMIN'
-    || !isActiveUserProfile(data.status)
-  ) {
+  const profileUidMatch = data.uid === undefined || data.uid === null || data.uid === user.uid;
+  const roleMatch = normalizedUserRole(data.role, user.uid, user.email) === 'ADMIN';
+  const statusMatch = isActiveUserProfile(data.status);
+  if (!profileUidMatch || !roleMatch || !statusMatch) {
+    const diagnostic = `Admin verification failed: ${JSON.stringify({
+      uidMatch: authUidMatch,
+      emailMatch: authEmailMatch,
+      profileUidMatch,
+      role: data.role ?? '<missing>',
+      roleMatch,
+      status: data.status ?? '<missing>',
+      statusMatch,
+    })}`;
+    console.error(diagnostic);
     throw profileLoginError(
       'firestore/profile-admin-denied',
-      'Firestore users/{uid} role/status check failed: administrator access is not authorized.',
+      diagnostic,
     );
   }
 }
@@ -341,7 +372,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 return;
               }
               const data = snapshot.data();
-              if (data.uid !== undefined && data.uid !== nextUser.uid) {
+              if (data.uid !== undefined && data.uid !== null && data.uid !== nextUser.uid) {
                 await signOut(auth);
                 setError('Your account profile could not be verified. Please contact the showroom.');
                 return;
@@ -390,14 +421,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             } catch (loadError) {
               if (active && currentGeneration === generation) {
                 if (adminVerificationAttempted) {
-                  console.error('Backend administrator session verification failed', loadError);
+                  const diagnostic = loadError instanceof Error
+                    ? loadError.message.replace(/\s+/g, ' ').trim()
+                    : String(loadError).replace(/\s+/g, ' ').trim();
+                  console.error(diagnostic, loadError);
                   try {
                     if (auth.currentUser?.uid === nextUser.uid) await signOut(auth);
                   } catch (signOutError) {
                     console.error('Could not sign out after administrator verification failed', signOutError);
                   }
                   clearAuthUserState();
-                  setError('Administrator authorization failed. Access was denied. Please sign in again.');
+                  setError(diagnostic || 'Admin verification failed: unknown authentication error.');
                 } else {
                   console.error('Could not load signed-in user profile', loadError);
                   setError(errorMessage(loadError));
@@ -442,7 +476,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAdminVerified(true);
       return true;
     } catch (verificationError) {
-      console.error('Backend administrator session verification failed', verificationError);
+      const diagnostic = verificationError instanceof Error
+        ? verificationError.message.replace(/\s+/g, ' ').trim()
+        : String(verificationError).replace(/\s+/g, ' ').trim();
+      console.error(diagnostic, verificationError);
       setAdminVerified(false);
       if (auth.currentUser?.uid === currentUser.uid) {
         try {
@@ -451,7 +488,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           console.error('Could not sign out after administrator verification failed', signOutError);
         }
         clearAuthUserState();
-        setError('Administrator authorization failed. Access was denied. Please sign in again.');
+        setError(diagnostic || 'Admin verification failed: unknown authentication error.');
       }
       return false;
     }
@@ -650,7 +687,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             throw profileError;
           }
           const data = snapshot.data();
-          if (data.uid !== undefined && data.uid !== credential.user.uid) {
+          if (data.uid !== undefined && data.uid !== null && data.uid !== credential.user.uid) {
             await signOut(auth);
             clearAuthUserState();
             throw profileLoginError(

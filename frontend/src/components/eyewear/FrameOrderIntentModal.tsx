@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Banknote, MapPin, Truck } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useStorefront } from '@/context/StorefrontContext';
@@ -8,7 +8,7 @@ import { formatInr } from '@/lib/utils';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { db, isFirebaseConfigured } from '@/lib/firebase';
+import { auth, db, isFirebaseConfigured } from '@/lib/firebase';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 import { normalizePhone } from '@/lib/auth';
 import { SHOWROOM_ADDRESS, SHOWROOM_HOURS } from '@/lib/showroom-contact';
@@ -16,14 +16,10 @@ import { SHOWROOM_ADDRESS, SHOWROOM_HOURS } from '@/lib/showroom-contact';
 const ORDER_DRAFT_KEY = 'emo_draft_frame_order';
 
 interface FrameOrderDraft {
+  userId: string;
   productId: string;
   fulfilment: 'HOME_DELIVERY' | 'SHOWROOM_COLLECTION';
   quantity: number;
-  deliveryAddress: string;
-  landmark: string;
-  customerName?: string;
-  customerPhone?: string;
-  customerEmail?: string;
   whatsappUpdatesOptIn?: boolean;
 }
 
@@ -51,26 +47,65 @@ function readOrderDraft(): FrameOrderDraft | null {
     const raw = sessionStorage.getItem(ORDER_DRAFT_KEY);
     if (!raw) return null;
     const draft = JSON.parse(raw) as Partial<FrameOrderDraft>;
+    const quantity = Math.trunc(Number(draft.quantity));
     if (
       typeof draft.productId !== 'string'
       || (draft.fulfilment !== 'HOME_DELIVERY' && draft.fulfilment !== 'SHOWROOM_COLLECTION')
-      || typeof draft.quantity !== 'number'
-      || typeof draft.deliveryAddress !== 'string'
+      || !Number.isFinite(quantity)
+      || quantity < 1
     ) return null;
     return {
+      userId: typeof draft.userId === 'string' ? draft.userId : '',
       productId: draft.productId,
       fulfilment: draft.fulfilment,
-      quantity: Math.max(1, Math.min(5, draft.quantity)),
-      deliveryAddress: draft.deliveryAddress,
-      landmark: typeof draft.landmark === 'string' ? draft.landmark : '',
-      customerName: typeof draft.customerName === 'string' ? draft.customerName : undefined,
-      customerPhone: typeof draft.customerPhone === 'string' ? draft.customerPhone : undefined,
-      customerEmail: typeof draft.customerEmail === 'string' ? draft.customerEmail : undefined,
+      quantity: Math.max(1, Math.min(5, quantity)),
       whatsappUpdatesOptIn: typeof draft.whatsappUpdatesOptIn === 'boolean' ? draft.whatsappUpdatesOptIn : undefined,
     };
   } catch {
     return null;
   }
+}
+
+async function readFrameOrderRuleDiagnostics(uid: string, productId: string) {
+  const inspectDocument = async (collectionName: 'users' | 'products' | 'frames') => {
+    try {
+      const documentId = collectionName === 'users' ? uid : productId;
+      const snapshot = await getDoc(doc(db, collectionName, documentId));
+      if (!snapshot.exists()) return { collection: collectionName, exists: false };
+      const data = snapshot.data();
+      if (collectionName === 'users') {
+        return {
+          collection: collectionName,
+          exists: true,
+          uidMatches: data.uid === undefined || data.uid === null || data.uid === uid,
+          role: data.role ?? null,
+          status: data.status ?? null,
+        };
+      }
+      const priceFields = ['frameOnlyPriceInr', 'priceInr', 'price'] as const;
+      return {
+        collection: collectionName,
+        exists: true,
+        published: data.published === true,
+        stockStatus: data.stockStatus ?? null,
+        prices: Object.fromEntries(priceFields.map((field) => [
+          field,
+          { value: data[field] ?? null, type: typeof data[field] },
+        ])),
+      };
+    } catch (error) {
+      const errorCode = typeof error === 'object' && error !== null && 'code' in error
+        ? String(error.code)
+        : 'unknown';
+      return { collection: collectionName, readError: errorCode };
+    }
+  };
+
+  return Promise.all([
+    inspectDocument('users'),
+    inspectDocument('products'),
+    inspectDocument('frames'),
+  ]);
 }
 
 export function FrameOrderIntentModal() {
@@ -90,25 +125,36 @@ export function FrameOrderIntentModal() {
   const [customerEmail, setCustomerEmail] = useState(customerProfile?.email || customerProfile?.authEmail || '');
   const [whatsappUpdatesOptIn, setWhatsappUpdatesOptIn] = useState(false);
   const [lensNoticeLanguage, setLensNoticeLanguage] = useState<LensNoticeLanguage>('en');
-  const [hydratedProductId, setHydratedProductId] = useState<string | null>(null);
+  const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [successOrderCode, setSuccessOrderCode] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!orderIntentProduct) {
-      setHydratedProductId(null);
+      setHydratedDraftKey(null);
       return;
     }
+    if (authLoading) return;
     setSuccessOrderCode('');
-    const draft = readOrderDraft();
+    const savedDraft = readOrderDraft();
+    if (!customerProfile || (savedDraft && savedDraft.userId !== customerProfile.uid)) {
+      try {
+        sessionStorage.removeItem(ORDER_DRAFT_KEY);
+      } catch (storageError) {
+        console.error('Could not clear an order draft from a different or signed-out session', storageError);
+      }
+    }
+    const draft = customerProfile && savedDraft?.userId === customerProfile.uid
+      ? savedDraft
+      : null;
     if (draft?.productId === orderIntentProduct.id) {
       setFulfilment(draft.fulfilment);
       setQuantity(draft.quantity);
-      setDeliveryAddress(draft.deliveryAddress);
-      setLandmark(draft.landmark);
-      setCustomerName(draft.customerName ?? customerProfile?.fullName ?? '');
-      setCustomerPhone(draft.customerPhone ?? phoneInputValue(customerProfile?.phone));
-      setCustomerEmail(draft.customerEmail ?? customerProfile?.email ?? customerProfile?.authEmail ?? '');
+      setDeliveryAddress('');
+      setLandmark('');
+      setCustomerName(customerProfile?.fullName ?? '');
+      setCustomerPhone(phoneInputValue(customerProfile?.phone));
+      setCustomerEmail(customerProfile?.email || customerProfile?.authEmail || '');
       setWhatsappUpdatesOptIn(draft.whatsappUpdatesOptIn ?? false);
     } else {
       setFulfilment('SHOWROOM_COLLECTION');
@@ -120,8 +166,10 @@ export function FrameOrderIntentModal() {
       setCustomerEmail(customerProfile?.email || customerProfile?.authEmail || '');
       setWhatsappUpdatesOptIn(false);
     }
-    setHydratedProductId(orderIntentProduct.id);
-  }, [orderIntentProduct?.id, customerProfile?.uid]);
+    setHydratedDraftKey(customerProfile
+      ? `${customerProfile.uid}:${orderIntentProduct.id}`
+      : null);
+  }, [orderIntentProduct?.id, customerProfile?.uid, authLoading]);
 
   useEffect(() => {
     if (!customerProfile) return;
@@ -131,27 +179,36 @@ export function FrameOrderIntentModal() {
   }, [customerProfile?.uid, customerProfile?.fullName, customerProfile?.phone, customerProfile?.email, customerProfile?.authEmail]);
 
   useEffect(() => {
-    if (!orderIntentProduct || hydratedProductId !== orderIntentProduct.id) return;
+    if (!customerProfile
+      || !orderIntentProduct
+      || hydratedDraftKey !== `${customerProfile.uid}:${orderIntentProduct.id}`) return;
     try {
       sessionStorage.setItem(ORDER_DRAFT_KEY, JSON.stringify({
+        userId: customerProfile.uid,
         productId: orderIntentProduct.id,
         fulfilment,
         quantity,
-        deliveryAddress,
-        landmark,
-        customerName,
-        customerPhone,
-        customerEmail,
         whatsappUpdatesOptIn,
       } satisfies FrameOrderDraft));
     } catch {
       setError('Order details could not be saved on this device. Please keep this page open.');
     }
-  }, [orderIntentProduct, hydratedProductId, fulfilment, quantity, deliveryAddress, landmark, customerName, customerPhone, customerEmail, whatsappUpdatesOptIn]);
+  }, [customerProfile?.uid, orderIntentProduct, hydratedDraftKey, fulfilment, quantity, whatsappUpdatesOptIn]);
+
+  const clearCustomerDetails = () => {
+    setCustomerName(customerProfile?.fullName ?? '');
+    setCustomerPhone(phoneInputValue(customerProfile?.phone));
+    setCustomerEmail(customerProfile?.email || customerProfile?.authEmail || '');
+    setDeliveryAddress('');
+    setLandmark('');
+    setWhatsappUpdatesOptIn(false);
+    setError('');
+  };
 
   if (!orderIntentProduct || location.pathname === '/login') return null;
 
-  const estimatedTotal = orderIntentProduct.frameOnlyPriceInr * quantity;
+  const normalizedQuantity = Math.trunc(Number(quantity));
+  const estimatedTotal = orderIntentProduct.frameOnlyPriceInr * normalizedQuantity;
 
   if (successOrderCode) {
     return (
@@ -269,18 +326,32 @@ export function FrameOrderIntentModal() {
       setError('This frame is currently unavailable. Please contact the showroom.');
       return;
     }
+    if (!Number.isFinite(orderIntentProduct.frameOnlyPriceInr)
+      || orderIntentProduct.frameOnlyPriceInr < 450
+      || !Number.isFinite(normalizedQuantity)
+      || normalizedQuantity < 1
+      || normalizedQuantity > 5) {
+      setError('This frame price or quantity is invalid. Refresh the catalog and try again.');
+      return;
+    }
     if (!customerProfile) {
       setError('Sign in with a customer account to place this order. Your details are saved while you sign in.');
+      return;
+    }
+    const authUid = auth.currentUser?.uid ?? null;
+    if (!authUid || authUid !== customerProfile.uid || user?.uid !== customerProfile.uid) {
+      setError('Your Firebase sign-in session no longer matches this customer account. Sign in again and retry.');
       return;
     }
     setBusy(true);
     setError('');
     try {
       if (!isFirebaseConfigured) throw new Error('Order services are not configured yet.');
-      const orderRef = doc(collection(db, 'frameOnlyOrders'));
+      const orderCollection = 'frameOnlyOrders';
+      const orderRef = doc(collection(db, orderCollection));
       const orderCode = `EMO-${orderRef.id.toUpperCase()}`;
       const fulfillmentType = fulfilment === 'HOME_DELIVERY' ? 'HOME_DELIVERY' : 'SHOWROOM_PICKUP';
-      await setDoc(orderRef, {
+      const orderPayload = {
         orderCode,
         userId: customerProfile.uid,
         customerId: customerProfile.uid,
@@ -294,7 +365,7 @@ export function FrameOrderIntentModal() {
           frameCode: orderIntentProduct.frameCode,
           name: orderIntentProduct.name,
           imageUrl: orderIntentProduct.images[0]?.imageUrl ?? '',
-          quantity,
+          quantity: normalizedQuantity,
           unitPriceInr: orderIntentProduct.frameOnlyPriceInr,
           totalInr: estimatedTotal,
           lensPlan: 'FRAME_ONLY',
@@ -303,7 +374,7 @@ export function FrameOrderIntentModal() {
         frameCode: orderIntentProduct.frameCode,
         productName: orderIntentProduct.name,
         imageUrl: orderIntentProduct.images[0]?.imageUrl ?? '',
-        quantity,
+        quantity: normalizedQuantity,
         frameOnlyPriceInr: orderIntentProduct.frameOnlyPriceInr,
         totalInr: estimatedTotal,
         totalAmount: estimatedTotal,
@@ -326,7 +397,31 @@ export function FrameOrderIntentModal() {
         statusUpdatedAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (import.meta.env.DEV) {
+        const ruleDocumentDiagnostics = await readFrameOrderRuleDiagnostics(authUid, orderIntentProduct.id);
+        console.info('[frame-order] Firestore create request', {
+          collection: orderCollection,
+          documentPath: orderRef.path,
+          authUid,
+          profileUid: customerProfile.uid,
+          authUidMatchesProfile: authUid === customerProfile.uid,
+          profileRole: customerProfile.role,
+          profileStatus: customerProfile.status,
+          payloadKeys: Object.keys(orderPayload),
+          payloadSummary: {
+            productId: orderIntentProduct.id,
+            frameOnlyPriceInr: orderIntentProduct.frameOnlyPriceInr,
+            quantity: normalizedQuantity,
+            totalAmount: estimatedTotal,
+            fulfillmentType,
+            paymentMethod: fulfilment === 'HOME_DELIVERY' ? 'COD' : 'PAY_AT_SHOWROOM',
+            includesDeliveryAddress: fulfilment === 'HOME_DELIVERY',
+          },
+          ruleDocumentDiagnostics,
+        });
+      }
+      await setDoc(orderRef, orderPayload);
       setSuccessOrderCode(orderCode);
       setDeliveryAddress('');
       setLandmark('');
@@ -336,6 +431,24 @@ export function FrameOrderIntentModal() {
         console.error('Could not clear the confirmed frame order draft', storageError);
       }
     } catch (submitError) {
+      if (import.meta.env.DEV) {
+        console.error('[frame-order] Firestore create failed', {
+          collection: 'frameOnlyOrders',
+          authUid: auth.currentUser?.uid ?? null,
+          profileUid: customerProfile.uid,
+          payloadKeys: [
+            'orderCode', 'userId', 'customerId', 'customerName', 'customerPhone',
+            'customerEmail', 'whatsappUpdatesOptIn', 'whatsappConsentAt', 'items',
+            'productId', 'frameCode', 'productName', 'imageUrl', 'quantity',
+            'frameOnlyPriceInr', 'totalInr', 'totalAmount', 'fulfillmentType',
+            'handoverMethod', 'deliveryMethod', 'fulfilmentMethod', 'paymentMethod',
+            'paymentStatus', 'lensesIncluded', 'lensPlan', 'status', 'cancelReason',
+            'cancelledBy', 'expectedFulfillment', 'statusNote', 'statusUpdatedAt',
+            'createdAt', 'updatedAt',
+            ...(fulfilment === 'HOME_DELIVERY' ? ['deliveryAddress', 'landmark'] : []),
+          ],
+        });
+      }
       logFirebaseError('Could not save frame order to Firestore', submitError);
       setError(formatFirebaseError(submitError, 'Your order request could not be submitted.'));
     } finally {
@@ -381,7 +494,16 @@ export function FrameOrderIntentModal() {
               <h3 className="text-sm font-semibold text-charcoal-950">Customer details</h3>
               <p className="mt-1 text-xs text-charcoal-600">Enter the contact details for the person receiving this order.</p>
             </div>
-            <Badge tone="neutral">Editable</Badge>
+            <div className="flex items-center gap-2">
+              <Badge tone="neutral">Editable</Badge>
+              <button
+                className="rounded-full border border-ivory-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-charcoal-700 hover:bg-ivory-100"
+                onClick={clearCustomerDetails}
+                type="button"
+              >
+                Clear
+              </button>
+            </div>
           </div>
           <div className="mt-3 grid min-w-0 gap-3 sm:grid-cols-2">
             <label className="block min-w-0 space-y-1.5 text-sm font-medium text-charcoal-800">

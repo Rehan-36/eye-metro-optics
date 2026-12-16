@@ -13,6 +13,19 @@ service firebase.storage {
       ).data.published == true;
     }
 
+    function approvedVirtualTryOnAsset(productId, assetType, assetId) {
+      let asset = firestore.get(
+        /databases/(default)/documents/virtualTryOnAssets/$(assetId)
+      ).data;
+      return asset.productId == productId
+        && asset.status == 'APPROVED'
+        && (
+          (assetType == 'png' && asset.kind == 'PNG')
+          || (assetType == 'glb' && asset.kind == 'GLB')
+          || assetType == 'previews'
+        );
+    }
+
     function validImage() {
       return request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
@@ -56,6 +69,21 @@ service firebase.storage {
     match /doctors/{doctorId}/{fileName} {
       allow read: if published('doctors', doctorId) || admin();
       allow create, update: if admin() && validImage();
+      allow delete: if admin();
+    }
+
+    match /virtual-tryon/{productId}/{assetType}/{assetId}/{fileName=**} {
+      allow read: if admin() || approvedVirtualTryOnAsset(productId, assetType, assetId);
+      allow create, update: if admin()
+        && (
+          (assetType == 'png'
+            && request.resource.size <= 10 * 1024 * 1024
+            && request.resource.contentType == 'image/png')
+          || (assetType == 'previews' && validImage())
+          || (assetType == 'glb'
+            && request.resource.size <= 50 * 1024 * 1024
+            && request.resource.contentType in ['model/gltf-binary', 'application/octet-stream'])
+        );
       allow delete: if admin();
     }
 

@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { PREVIEW_PRODUCTS } from '@/data/devPreviewFixtures';
 import { db } from '@/lib/firebase';
+import { mapVirtualTryOnAssets, mapVirtualTryOnConfiguration } from '@/lib/virtualTryOn';
 import type { FrameSize, Product } from '@/types/eyewear';
 
 const DEFAULT_DIMENSIONS: Product['dimensions'] = {
@@ -319,6 +320,19 @@ export function mapFrameDocument(
     : audienceValue(data) === 'KIDS'
       ? 'SMALL'
       : dimensions.frameWidthMm <= 132 ? 'SMALL' : dimensions.frameWidthMm >= 145 ? 'LARGE' : 'MEDIUM';
+  const virtualTryOn = mapVirtualTryOnConfiguration(data.virtualTryOn);
+  const mappedAssets = [
+    ...mapVirtualTryOnAssets(data.virtualTryOnAssets),
+    ...(virtualTryOn?.assets ?? []),
+  ];
+  const virtualTryOnAssets = [...new Map(
+    mappedAssets
+      .filter((asset) => asset.status === 'APPROVED')
+      .map((asset) => [asset.id ?? `${asset.kind}:${asset.url}`, asset]),
+  ).values()];
+  const approvedVirtualTryOn = virtualTryOn
+    ? { ...virtualTryOn, assets: virtualTryOnAssets }
+    : null;
   return {
     id: document.id,
     frameCode,
@@ -337,6 +351,9 @@ export function mapFrameDocument(
     frameMaterial: text(data.frameMaterial).trim() || text(data.material).trim(),
     frameColour: text(data.frameColour).trim() || text(data.color).trim() || text(data.colour).trim(),
     colourVariants: Array.isArray(data.colourVariants) ? data.colourVariants.map(String) : [],
+    glbUrl: text(data.glbUrl).trim() || text(data.vtoGlbUrl).trim() || text(data.glb_url).trim() || null,
+    virtualTryOn: approvedVirtualTryOn,
+    virtualTryOnAssets,
     dimensions,
     frameSize,
     frameOnlyPriceInr: Number.isFinite(rawPrice) ? rawPrice : 0,
@@ -350,7 +367,7 @@ export function mapFrameDocument(
     isBestSeller: collectionFlag(data, 'isBestSeller', 'Best Sellers'),
     isTrending: collectionFlag(data, 'isTrending', 'Trending Frames'),
     isFeatured: data.isFeatured === true,
-    isVirtualTryOnEnabled: data.isVirtualTryOnEnabled !== false,
+    isVirtualTryOnEnabled: data.isVirtualTryOnEnabled !== false && virtualTryOn?.enabled !== false,
     isPremium: data.isPremium === true
       || hasCollection(data, 'Premium Collection')
       || categories.includes('Premium Frames'),
@@ -398,24 +415,55 @@ function mergePublishedFrameDocuments(
   return [...byFrameCode.values()];
 }
 
+function attachApprovedVirtualTryOnAssets(
+  products: Product[],
+  documents: QueryDocumentSnapshot<DocumentData>[],
+): Product[] {
+  const assetsByProduct = new Map<string, ReturnType<typeof mapVirtualTryOnAssets>>();
+  for (const document of documents) {
+    const data = document.data();
+    const productId = text(data.productId).trim();
+    if (!productId || data.status !== 'APPROVED') continue;
+    const mapped = mapVirtualTryOnAssets([{ ...data, id: document.id }]);
+    if (mapped.length) {
+      assetsByProduct.set(productId, [...(assetsByProduct.get(productId) ?? []), ...mapped]);
+    }
+  }
+  return products.map((product) => {
+    const approvedAssets = assetsByProduct.get(product.id);
+    if (!approvedAssets?.length) return product;
+    return {
+      ...product,
+      virtualTryOnAssets: approvedAssets,
+      virtualTryOn: {
+        ...(product.virtualTryOn ?? {}),
+        assets: approvedAssets,
+      },
+    };
+  });
+}
+
 export function subscribePublishedFrameProducts(
   onProducts: (products: Product[]) => void,
   onError: (error: Error) => void,
 ): Unsubscribe {
   let frameDocs: QueryDocumentSnapshot<DocumentData>[] = [];
   let productDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let virtualTryOnAssetDocs: QueryDocumentSnapshot<DocumentData>[] = [];
   let framesReady = false;
   let productsReady = false;
+  let assetsReady = false;
   let stopped = false;
   let unsubscribeFrames: Unsubscribe = () => undefined;
   let unsubscribeProducts: Unsubscribe = () => undefined;
+  let unsubscribeAssets: Unsubscribe = () => undefined;
 
   const publish = () => {
-    if (!stopped && framesReady && productsReady) {
+    if (!stopped && framesReady && productsReady && assetsReady) {
       const products = mergePublishedFrameDocuments(frameDocs, productDocs)
         .map(mapFrameDocument)
         .filter((product): product is Product => product !== null && product.frameCode.length > 0);
-      onProducts(products);
+      onProducts(attachApprovedVirtualTryOnAssets(products, virtualTryOnAssetDocs));
     }
   };
   const handleError = (error: Error) => {
@@ -423,6 +471,7 @@ export function subscribePublishedFrameProducts(
     stopped = true;
     unsubscribeFrames();
     unsubscribeProducts();
+    unsubscribeAssets();
     onError(error);
   };
 
@@ -444,11 +493,26 @@ export function subscribePublishedFrameProducts(
     },
     handleError,
   );
+  unsubscribeAssets = onSnapshot(
+    query(collection(db, 'virtualTryOnAssets'), where('status', '==', 'APPROVED')),
+    (snapshot) => {
+      virtualTryOnAssetDocs = snapshot.docs;
+      assetsReady = true;
+      publish();
+    },
+    (error) => {
+      console.error('Could not load approved Virtual Try-On assets:', error);
+      virtualTryOnAssetDocs = [];
+      assetsReady = true;
+      publish();
+    },
+  );
 
   return () => {
     stopped = true;
     unsubscribeFrames();
     unsubscribeProducts();
+    unsubscribeAssets();
   };
 }
 
@@ -457,5 +521,15 @@ export async function getPublishedFrameProducts(): Promise<Product[]> {
   const products = documents
     .map(mapFrameDocument)
     .filter((product): product is Product => product !== null && product.frameCode.length > 0);
-  return products.length ? products : PREVIEW_PRODUCTS;
+  const baseProducts = products.length ? products : PREVIEW_PRODUCTS;
+  try {
+    const snapshot = await getDocs(query(
+      collection(db, 'virtualTryOnAssets'),
+      where('status', '==', 'APPROVED'),
+    ));
+    return attachApprovedVirtualTryOnAssets(baseProducts, snapshot.docs);
+  } catch (error) {
+    console.error('Could not load approved Virtual Try-On assets:', error);
+    return baseProducts;
+  }
 }

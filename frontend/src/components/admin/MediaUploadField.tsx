@@ -1,22 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, ImagePlus, LoaderCircle, Trash2, Upload } from 'lucide-react';
 
-type MediaKind = 'image' | 'video';
+type MediaKind = 'image' | 'video' | 'model';
 type MediaUploadSource = 'cloudinary' | 'external';
+type MediaUploadStatus = 'processing' | 'complete' | 'failed';
 
 interface MediaUploadFieldProps {
-  folder: 'frames' | 'videos' | 'banners' | 'camps' | 'doctors';
+  folder: string;
   kind: MediaKind;
   label: string;
   onChange: (url: string, storagePath: string, source?: MediaUploadSource) => void;
+  onUploadStatus?: (status: MediaUploadStatus, message?: string) => void;
+  allowedImageTypes?: readonly string[];
   storagePath: string;
   url: string;
+  allowRemove?: boolean;
   allowExternalUrl?: boolean;
   previewVideo?: boolean;
+  showEmptyPreview?: boolean;
 }
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const MAX_MODEL_BYTES = 50 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
 
@@ -29,10 +35,14 @@ export function MediaUploadField({
   kind,
   label,
   onChange,
+  onUploadStatus,
+  allowedImageTypes,
   storagePath,
   url,
+  allowRemove = true,
   allowExternalUrl = false,
   previewVideo = false,
+  showEmptyPreview = true,
 }: MediaUploadFieldProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
@@ -45,7 +55,7 @@ export function MediaUploadField({
   const mountedRef = useRef(false);
   const maxBytes = kind === 'image'
     ? MAX_IMAGE_BYTES
-    : MAX_VIDEO_BYTES;
+    : kind === 'video' ? MAX_VIDEO_BYTES : MAX_MODEL_BYTES;
   const previewUrl = localPreview || url;
 
   useEffect(() => {
@@ -61,20 +71,61 @@ export function MediaUploadField({
     setExternalValue(storagePath ? '' : url);
   }, [storagePath, url]);
 
-  const uploadFile = (file: File) => {
+  const uploadFile = async (file: File) => {
     setError('');
     const isAllowedType = kind === 'image'
-      ? IMAGE_TYPES.includes(file.type)
-      : VIDEO_TYPES.includes(file.type);
+      ? (allowedImageTypes ?? IMAGE_TYPES).includes(file.type)
+      : kind === 'video'
+        ? VIDEO_TYPES.includes(file.type)
+        : file.name.toLowerCase().endsWith('.glb')
+          && ['model/gltf-binary', 'application/octet-stream', ''].includes(file.type);
     if (!isAllowedType) {
       setError(kind === 'image'
-        ? 'Choose a JPEG, PNG, WebP, or GIF image.'
-        : 'Choose an MP4, WebM, or QuickTime video.');
+        ? allowedImageTypes?.length === 1 && allowedImageTypes[0] === 'image/png'
+          ? 'Choose a PNG image.'
+          : 'Choose a JPEG, PNG, WebP, or GIF image.'
+        : kind === 'video'
+          ? 'Choose an MP4, WebM, or QuickTime video.'
+          : 'Choose a valid binary .glb model file.');
+      onUploadStatus?.('failed', 'Choose a valid binary .glb model file.');
       return;
     }
     if (file.size > maxBytes) {
-      const maximumSize = kind === 'image' ? '10 MB' : '200 MB';
+      const maximumSize = kind === 'image' ? '10 MB' : kind === 'video' ? '200 MB' : '50 MB';
       setError(`This file is too large. Maximum size: ${maximumSize}.`);
+      onUploadStatus?.('failed', `This file is too large. Maximum size: ${maximumSize}.`);
+      return;
+    }
+
+    try {
+      if (kind === 'model') {
+        if (file.size < 20) throw new Error('The GLB file is incomplete.');
+        const header = new DataView(await file.slice(0, 12).arrayBuffer());
+        if (
+          header.getUint32(0, true) !== 0x46546c67
+          || header.getUint32(4, true) !== 2
+          || header.getUint32(8, true) !== file.size
+        ) {
+          throw new Error('The file is not a valid binary glTF 2.0 (.glb) model.');
+        }
+      } else if (
+        kind === 'image'
+        && allowedImageTypes?.length === 1
+        && allowedImageTypes[0] === 'image/png'
+      ) {
+        const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+        const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+        if (signature.length !== pngSignature.length
+          || signature.some((byte, index) => byte !== pngSignature[index])) {
+          throw new Error('The selected file is not a valid PNG image.');
+        }
+      }
+    } catch (validationError) {
+      const message = validationError instanceof Error
+        ? validationError.message
+        : 'The selected file could not be validated.';
+      setError(message);
+      onUploadStatus?.('failed', message);
       return;
     }
 
@@ -82,16 +133,18 @@ export function MediaUploadField({
     const objectUrl = URL.createObjectURL(file);
     localPreviewRef.current = objectUrl;
     setLocalPreview(objectUrl);
+    onUploadStatus?.('processing');
     const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME?.trim();
     const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET?.trim();
     if (!cloudName || !uploadPreset) {
       setError('Cloudinary uploads are not configured. Contact the site administrator.');
       setProgress(null);
+      onUploadStatus?.('failed', 'Cloudinary uploads are not configured.');
       return;
     }
 
     setProgress(0);
-    const resourceType = kind;
+    const resourceType = kind === 'model' ? 'raw' : kind;
     const uploadFolder = folder;
     const formData = new FormData();
     formData.append('file', file);
@@ -99,7 +152,7 @@ export function MediaUploadField({
     formData.append('folder', uploadFolder);
     formData.append(
       'public_id',
-      `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${safeFileName(file.name).replace(/\.[^.]+$/, '')}`,
+      `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${kind === 'model' ? safeFileName(file.name) : safeFileName(file.name).replace(/\.[^.]+$/, '')}`,
     );
 
     const request = new XMLHttpRequest();
@@ -125,6 +178,7 @@ export function MediaUploadField({
       } catch {
         setError('Cloudinary returned an unreadable upload response.');
         setProgress(null);
+        onUploadStatus?.('failed', 'Cloudinary returned an unreadable upload response.');
         return;
       }
       if (request.status < 200 || request.status >= 300 || typeof payload.secure_url !== 'string') {
@@ -134,9 +188,12 @@ export function MediaUploadField({
         console.error(`Could not upload ${kind} media to Cloudinary:`, message);
         setError(message);
         setProgress(null);
+        onUploadStatus?.('failed', message);
         return;
       }
-      onChange(payload.secure_url, '', 'cloudinary');
+      const storagePath = `${uploadFolder}/${safeFileName(file.name)}`;
+      onChange(payload.secure_url, storagePath, 'cloudinary');
+      onUploadStatus?.('complete');
       setProgress(null);
       if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
       localPreviewRef.current = '';
@@ -148,6 +205,7 @@ export function MediaUploadField({
       console.error(`Cloudinary ${kind} upload network error.`);
       setError('The upload could not reach Cloudinary. Check your connection and retry.');
       setProgress(null);
+      onUploadStatus?.('failed', 'The upload could not reach Cloudinary.');
     };
     request.onabort = () => {
       uploadRef.current = null;
@@ -206,11 +264,13 @@ export function MediaUploadField({
       ) : (
         <>
           <input
-            accept={kind === 'image' ? 'image/*' : 'video/*'}
+            accept={kind === 'image'
+              ? allowedImageTypes?.length ? allowedImageTypes.join(',') : 'image/*'
+              : kind === 'video' ? 'video/*' : '.glb,model/gltf-binary,application/octet-stream'}
             className="sr-only"
             onChange={(event) => {
               const file = event.target.files?.[0];
-              if (file) uploadFile(file);
+              if (file) void uploadFile(file);
               event.target.value = '';
             }}
             ref={inputRef}
@@ -225,12 +285,16 @@ export function MediaUploadField({
             {progress !== null ? <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> : <Upload className="h-4 w-4 shrink-0" />}
             {progress !== null
               ? `Uploading ${progress}%`
-              : `Choose ${kind === 'image' ? 'photo' : 'video'} from device`}
+              : `Choose ${kind === 'image' ? 'photo' : kind === 'video' ? 'video' : 'GLB model'} from device`}
           </button>
           <p className="text-[10px] text-[#8D887E]">
             {kind === 'image'
-              ? 'JPEG, PNG, WebP or GIF · up to 10 MB'
-                : 'MP4, WebM or MOV · up to 200 MB'}
+              ? allowedImageTypes?.length === 1 && allowedImageTypes[0] === 'image/png'
+                ? 'PNG image with transparency · up to 10 MB'
+                : 'JPEG, PNG, WebP or GIF · up to 10 MB'
+              : kind === 'video'
+                ? 'MP4, WebM or MOV · up to 200 MB'
+                : 'Binary GLB model · up to 50 MB'}
           </p>
         </>
       )}
@@ -257,10 +321,10 @@ export function MediaUploadField({
           ) : (
             <a className="flex items-center gap-2 p-3 text-xs font-semibold text-[#80643A] hover:underline" href={previewUrl} rel="noreferrer" target="_blank">
               <ExternalLink className="h-4 w-4" />
-              Open linked video
+              {kind === 'model' ? 'Open GLB model' : 'Open linked video'}
             </a>
           )}
-          {url ? (
+          {url && allowRemove ? (
             <button
               aria-label={`Remove ${label}`}
               className="absolute right-2 top-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/95 text-rose-700 shadow"
@@ -277,11 +341,11 @@ export function MediaUploadField({
             </button>
           ) : null}
         </div>
-      ) : (
+      ) : showEmptyPreview ? (
         <div className="flex h-20 items-center justify-center rounded-xl border border-[#E8E3DB] bg-white text-[#A59F93]">
           <ImagePlus className="h-6 w-6" />
         </div>
-      )}
+      ) : null}
 
       {error ? <p className="text-xs text-rose-700" role="alert">{error}</p> : null}
     </div>

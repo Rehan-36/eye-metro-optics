@@ -143,10 +143,7 @@ function getEmbedUrl(video: ShowcaseVideo): string | null {
   try {
     const url = new URL(video.videoUrl);
     if (video.platform === 'YOUTUBE') {
-      const videoId =
-        url.hostname === 'youtu.be'
-          ? url.pathname.slice(1)
-          : url.searchParams.get('v') ?? url.pathname.match(/\/(?:embed|shorts)\/([^/]+)/)?.[1];
+      const videoId = getYouTubeVideoId(video.videoUrl);
       return videoId && /^[\w-]{11}$/.test(videoId)
         ? `https://www.youtube-nocookie.com/embed/${videoId}`
         : null;
@@ -159,6 +156,33 @@ function getEmbedUrl(video: ShowcaseVideo): string | null {
     return null;
   }
   return null;
+}
+
+function getYouTubeVideoId(videoUrl: string): string | null {
+  try {
+    const url = new URL(videoUrl);
+    const videoId = url.hostname === 'youtu.be'
+      ? url.pathname.slice(1)
+      : url.searchParams.get('v') ?? url.pathname.match(/\/(?:embed|shorts)\/([^/]+)/)?.[1];
+    return videoId && /^[\w-]{11}$/.test(videoId) ? videoId : null;
+  } catch {
+    return null;
+  }
+}
+
+function videoThumbnailUrl(video: ShowcaseVideo): string {
+  if (video.thumbnailUrl) return resolvePublicImageUrl(video.thumbnailUrl);
+  const videoId = video.platform === 'YOUTUBE' ? getYouTubeVideoId(video.videoUrl) : null;
+  return videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : '';
+}
+
+function hasHttpVideoUrl(videoUrl: string): boolean {
+  try {
+    const url = new URL(videoUrl);
+    return url.protocol === 'https:' || url.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 function inferVideoPlatform(videoUrl: string, savedPlatform: unknown): ShowcaseVideo['platform'] {
@@ -177,25 +201,21 @@ function inferVideoPlatform(videoUrl: string, savedPlatform: unknown): ShowcaseV
 }
 
 function videoTypeLabel(video: Pick<ShowcaseVideo, 'platform' | 'category'>): string {
-  if (video.platform === 'INSTAGRAM') {
-    if (video.category === 'FRAME') return 'Instagram · Frame showcase';
-    if (video.category === 'PROMO') return 'Instagram Reel · Short';
-    return 'Instagram Reel';
-  }
-  if (video.category === 'PROMO') {
-    return video.platform === 'YOUTUBE' ? 'YouTube Short' : 'Video short';
-  }
-  if (video.category === 'FRAME') {
-    return video.platform === 'YOUTUBE' ? 'YouTube · Frame showcase' : 'Uploaded · Frame showcase';
-  }
-  return video.platform === 'YOUTUBE' ? 'YouTube · Showroom' : 'Showroom video · Uploaded';
+  const platform = video.platform === 'UPLOAD' ? 'Uploaded' : video.platform === 'YOUTUBE' ? 'YouTube' : 'Instagram';
+  const category = video.category === 'FRAME' ? 'Frame showcase' : video.category === 'PROMO' ? 'Short' : 'Showroom';
+  return `${platform} · ${category}`;
 }
 
-function fallbackVideoTitle(video: Pick<ShowcaseVideo, 'platform' | 'category'>): string {
-  if (video.platform === 'INSTAGRAM') return video.category === 'PROMO' ? 'Instagram Reel · Short' : 'Instagram Reel';
-  if (video.category === 'FRAME') return 'Frame showcase';
-  if (video.category === 'PROMO') return video.platform === 'YOUTUBE' ? 'YouTube Short' : 'Video short';
-  return 'Showroom video';
+function titleCaseDoctorLabel(value: string): string {
+  return value.trim().split(/\s+/).map((word) => word
+    .split(/([-/])/)
+    .map((part) => {
+      if (part === '-' || part === '/') return part;
+      if (/^[A-Z]{2,5}$/.test(part)) return part;
+      return part ? `${part[0].toUpperCase()}${part.slice(1).toLowerCase()}` : part;
+    })
+    .join(''))
+    .join(' ');
 }
 
 export function HomePage() {
@@ -485,7 +505,7 @@ export function HomePage() {
           if (!active) return;
           try {
             const publishedVideos = videoDocs.docs.map((snapshot, index): ShowcaseVideo => {
-              const videoUrl = String(snapshot.get('videoUrl') ?? snapshot.get('storageUrl') ?? '').trim();
+              const videoUrl = String(snapshot.get('videoUrl') || snapshot.get('storageUrl') || '').trim();
               const platform = inferVideoPlatform(videoUrl, snapshot.get('platform'));
               const savedCategory = snapshot.get('category');
               const category: ShowcaseVideo['category'] =
@@ -496,21 +516,20 @@ export function HomePage() {
                     : 'SHOWROOM';
               const savedTitle = String(snapshot.get('title') ?? snapshot.get('caption') ?? '').trim();
               const savedDescription = String(snapshot.get('description') ?? snapshot.get('caption') ?? '').trim();
-              const genericShowroomTitle = /^showroom video$/i.test(savedTitle);
-              const title = genericShowroomTitle && (platform === 'INSTAGRAM' || category !== 'SHOWROOM')
-                ? (savedDescription && !/^showroom video$/i.test(savedDescription) ? savedDescription : fallbackVideoTitle({ platform, category }))
-                : savedTitle || savedDescription || fallbackVideoTitle({ platform, category });
+              const isPlaceholderTitle = (value: string) =>
+                /^(?:instagram reel(?:\s*[·-]\s*short)?|showroom video|frame showcase|youtube short|video short|uploaded video|untitled video)$/i.test(value);
+              const title = [savedTitle, savedDescription].find((value) => value && !isPlaceholderTitle(value)) ?? '';
               return {
                 id: snapshot.id,
                 title,
-                description: savedDescription === title || /^showroom video$/i.test(savedDescription) ? '' : savedDescription,
+                description: savedDescription === title || isPlaceholderTitle(savedDescription) ? '' : savedDescription,
                 videoUrl,
                 thumbnailUrl: String(snapshot.get('thumbnailUrl') ?? '').trim(),
                 platform,
                 category,
                 sortOrder: Number(snapshot.get('sortOrder') ?? index),
               } satisfies ShowcaseVideo;
-            }).filter((video) => video.videoUrl)
+            }).filter((video) => hasHttpVideoUrl(video.videoUrl) && video.title)
               .sort((left, right) => Number(left.sortOrder ?? 0) - Number(right.sortOrder ?? 0));
             setVideos(publishedVideos);
           } catch (error) {
@@ -906,22 +925,21 @@ export function HomePage() {
         </section>
       ) : null}
 
-      <section className="border-y border-[#EAE4D9] bg-[#FAF7F2] py-12 sm:py-14">
+      <section className="border-y border-[#6A4D3C] bg-[#2B211B] py-12 sm:py-14">
         <div className="container-editorial">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-bronze-700">Eye care team</p>
-              <h2 className="font-display mt-1.5 text-3xl font-semibold text-charcoal-950 sm:text-4xl">Meet Our Doctors</h2>
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#D6A76C]">Our Doctors</p>
+              <h2 className="font-display mt-1.5 text-3xl font-semibold text-[#F5EEE5] sm:text-4xl">Meet Our Doctors</h2>
             </div>
           </div>
           <div className="mt-6 grid gap-3 md:grid-cols-2 sm:gap-4">
             {doctors.map((doctor) => {
-              const doctorName = doctor.name.trim().toLowerCase() === 'shraddha khapra'
-                ? 'Shraddha Khapra'
-                : doctor.name;
+              const doctorName = titleCaseDoctorLabel(doctor.name);
+              const doctorRole = titleCaseDoctorLabel(doctor.specialization);
               const doctorIntro = doctor.intro.replace(/\bEye\s+Metro\s+Optics\b/gi, 'Metro Optics');
               return (
-              <article key={doctor.id} className="flex h-full min-w-0 items-center gap-3 rounded-2xl border border-[#E2D7C5] bg-[#F2ECE1] p-3 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#C8A96E] hover:shadow-[0_8px_20px_-16px_rgba(128,100,58,0.28)] sm:gap-4 sm:p-4">
+              <article key={doctor.id} className="flex h-full min-w-0 items-center gap-3 rounded-2xl border border-[#E2D7C5] bg-white p-3 shadow-[0_8px_24px_-22px_rgba(63,47,31,0.3)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#C8A96E] hover:shadow-[0_12px_28px_-20px_rgba(63,47,31,0.35)] sm:gap-4 sm:p-4">
                 <img
                   alt={`Portrait of ${doctorName}`}
                   className="h-20 w-20 shrink-0 rounded-xl border border-[#E2D7C5] bg-[#F9F6F0] object-cover object-top sm:h-24 sm:w-24"
@@ -931,12 +949,12 @@ export function HomePage() {
                   src={doctor.photoUrl}
                 />
                 <div className="min-w-0">
-                  <h3 className="font-display text-lg font-semibold text-charcoal-950">{doctorName}</h3>
-                  <p className="mt-1 text-xs leading-relaxed text-charcoal-600">
-                    {doctor.specialization}
+                  <h3 className="font-display text-lg font-semibold text-[#302D27]">{doctorName}</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-[#76543D]">
+                    {doctorRole}
                   </p>
                   {doctorIntro ? (
-                    <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-charcoal-600 sm:text-sm">
+                    <p className="mt-2 text-[13px] leading-[1.7] text-[#5E5A53] sm:line-clamp-3 sm:text-sm sm:leading-relaxed">
                       {doctorIntro}
                     </p>
                   ) : null}
@@ -967,35 +985,70 @@ export function HomePage() {
           {videos.length ? (
             <div className="mt-6 grid grid-cols-2 items-stretch gap-3 sm:mt-8 sm:gap-5 lg:grid-cols-3 2xl:grid-cols-4">
             {videos.map((video) => {
+              const thumbnailUrl = videoThumbnailUrl(video);
+              const embedUrl = video.platform !== 'UPLOAD' ? getEmbedUrl(video) : null;
               return (
                 <article
                   key={video.id}
                   className="group flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-[#D5C5AA] bg-[#FCFBF8] shadow-subtle transition hover:-translate-y-0.5 hover:shadow-elevated sm:rounded-2xl"
                 >
-                  <button
-                    aria-label={`Play ${video.title}`}
-                    className="group relative aspect-video w-full overflow-hidden bg-[#EAE0CE] text-left"
-                    onClick={() => setActiveVideo(video)}
-                    type="button"
-                  >
-                      {video.thumbnailUrl ? (
+                  <div className="relative aspect-video w-full overflow-hidden bg-[#EAE0CE]">
+                    {video.platform === 'UPLOAD' ? (
+                      <video
+                        aria-label={video.title}
+                        className="h-full w-full bg-black object-contain"
+                        controls
+                        playsInline
+                        poster={thumbnailUrl || undefined}
+                        preload="metadata"
+                        src={video.videoUrl}
+                      />
+                    ) : thumbnailUrl ? (
+                      <button
+                        aria-label={`Play ${video.title}`}
+                        className="group relative h-full w-full text-left"
+                        onClick={() => setActiveVideo(video)}
+                        type="button"
+                      >
                         <img
                           alt=""
                           className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
                           loading="lazy"
                           onError={(event) => { event.currentTarget.hidden = true; }}
-                          src={resolvePublicImageUrl(video.thumbnailUrl)}
+                          src={thumbnailUrl}
                         />
-                      ) : null}
-                    <span className="absolute inset-0 flex items-center justify-center bg-charcoal-950/20 transition group-hover:bg-charcoal-950/35">
-                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/70 bg-charcoal-950/75 text-white shadow-lg sm:h-12 sm:w-12">
-                        <Play aria-hidden="true" className="ml-0.5 h-4 w-4 fill-current sm:h-5 sm:w-5" />
-                      </span>
-                    </span>
-                    <span className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-charcoal-950/70 to-transparent px-2.5 pb-2 pt-5 text-[9px] font-semibold uppercase tracking-[0.12em] text-white sm:px-3 sm:pb-3 sm:text-[10px]">
-                      {videoTypeLabel(video)}
-                    </span>
-                  </button>
+                        <span className="absolute inset-0 flex items-center justify-center bg-charcoal-950/20 transition group-hover:bg-charcoal-950/35">
+                          <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/70 bg-charcoal-950/75 text-white shadow-lg sm:h-12 sm:w-12">
+                            <Play aria-hidden="true" className="ml-0.5 h-4 w-4 fill-current sm:h-5 sm:w-5" />
+                          </span>
+                        </span>
+                        <span className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-charcoal-950/80 to-transparent px-2.5 pb-2 pt-5 text-[9px] font-semibold text-white sm:px-3 sm:pb-3 sm:text-[10px]">
+                          <span className="block line-clamp-2">{video.title}</span>
+                        </span>
+                      </button>
+                    ) : embedUrl ? (
+                      <iframe
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        allowFullScreen
+                        className="h-full w-full border-0"
+                        loading="lazy"
+                        referrerPolicy="strict-origin-when-cross-origin"
+                        src={embedUrl}
+                        title={video.title}
+                      />
+                    ) : (
+                      <a
+                        className="flex h-full flex-col items-center justify-center gap-2 bg-[#2B211B] px-4 text-center text-white transition hover:bg-[#3C2D24]"
+                        href={video.videoUrl}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        <Play aria-hidden="true" className="h-6 w-6 fill-current" />
+                        <span className="line-clamp-2 text-sm font-semibold">{video.title}</span>
+                        <span className="text-[10px] uppercase tracking-wider text-white/75">Open video</span>
+                      </a>
+                    )}
+                  </div>
                   <div className="min-w-0 flex-1 p-3 sm:p-5">
                     <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-bronze-700">
                       {videoTypeLabel(video)}

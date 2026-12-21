@@ -73,7 +73,6 @@ export function Footer({ minimal = false }: { minimal?: boolean }) {
               <li><Link to="/eyewear" className="transition hover:text-white">Shop All Eyewear</Link></li>
               <li><Link to="/eyewear?type=EYEGLASSES" className="transition hover:text-white">Eyeglasses &amp; Prescription Frames</Link></li>
               <li><Link to="/eyewear?type=SUNGLASSES" className="transition hover:text-white">Sunglasses</Link></li>
-              <li><Link to="/try-on" className="transition hover:text-white">Virtual Try-On</Link></li>
               <li><Link to="/eye-care" className="transition hover:text-white">Eye Checkup Appointments</Link></li>
               <li><Link to="/offers" className="transition hover:text-white">Eye-Care &amp; Eyewear Offers</Link></li>
             </ul>

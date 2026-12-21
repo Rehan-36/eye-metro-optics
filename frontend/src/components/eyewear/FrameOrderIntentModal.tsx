@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { Banknote, MapPin, Truck } from 'lucide-react';
+import { collection, doc, getDoc, serverTimestamp, setDoc, type FieldValue } from 'firebase/firestore';
+import { Banknote, MapPin, MessageCircle, Truck } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useStorefront } from '@/context/StorefrontContext';
 import { useAuth } from '@/context/AuthContext';
@@ -11,19 +11,84 @@ import { Badge } from '@/components/ui/Badge';
 import { auth, db, isFirebaseConfigured } from '@/lib/firebase';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 import { normalizePhone } from '@/lib/auth';
+import { buildMetroOpticsWhatsAppUrl } from '@/lib/order-whatsapp';
 import { SHOWROOM_ADDRESS, SHOWROOM_HOURS } from '@/lib/showroom-contact';
 
 const ORDER_DRAFT_KEY = 'emo_draft_frame_order';
+
+type LensNoticeLanguage = 'en' | 'hi' | 'ur';
 
 interface FrameOrderDraft {
   userId: string;
   productId: string;
   fulfilment: 'HOME_DELIVERY' | 'SHOWROOM_COLLECTION';
   quantity: number;
-  whatsappUpdatesOptIn?: boolean;
+  whatsappLanguage: LensNoticeLanguage;
 }
 
-type LensNoticeLanguage = 'en' | 'hi' | 'ur';
+interface FrameOnlyOrderBasePayload {
+  orderCode: string;
+  userId: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  whatsappUpdatesOptIn: boolean;
+  whatsappConsentAt: FieldValue | null;
+  items: Array<{
+    productId: string;
+    frameCode: string;
+    name: string;
+    imageUrl: string;
+    quantity: number;
+    unitPriceInr: number;
+    totalInr: number;
+    lensPlan: 'FRAME_ONLY';
+  }>;
+  productId: string;
+  frameCode: string;
+  productName: string;
+  imageUrl: string;
+  quantity: number;
+  frameOnlyPriceInr: number;
+  totalInr: number;
+  totalAmount: number;
+  paymentStatus: 'UNPAID';
+  lensesIncluded: false;
+  lensPlan: 'FRAME_ONLY';
+  status: 'ORDER_PLACED';
+  cancelReason: null;
+  cancelledBy: null;
+  expectedFulfillment: string;
+  statusNote: string;
+  statusUpdatedAt: FieldValue;
+  createdAt: FieldValue;
+  updatedAt: FieldValue;
+}
+
+type FrameOnlyFulfillmentPayload =
+  | {
+    fulfillmentType: 'HOME_DELIVERY';
+    handoverMethod: 'HOME_DELIVERY';
+    deliveryMethod: 'LOCAL_HOME_DELIVERY';
+    fulfilmentMethod: 'HOME_DELIVERY';
+    deliveryAddress: string;
+    landmark: string;
+    paymentMethod: 'COD';
+    pickupHours?: never;
+  }
+  | {
+    fulfillmentType: 'SHOWROOM_PICKUP';
+    handoverMethod: 'SHOWROOM_COLLECTION';
+    deliveryMethod: 'SHOWROOM_COLLECTION';
+    fulfilmentMethod: 'SHOWROOM_COLLECTION';
+    deliveryAddress?: never;
+    landmark?: never;
+    pickupHours: string;
+    paymentMethod: 'PAY_AT_SHOWROOM';
+  };
+
+type FrameOnlyOrderPayload = FrameOnlyOrderBasePayload & FrameOnlyFulfillmentPayload;
 
 const lensNoticeCopy: Record<LensNoticeLanguage, string> = {
   en: 'This order is for the frame only; prescription lenses are not included. For power or prescription lenses, visit our showroom or contact us.',
@@ -35,6 +100,12 @@ const lensNoticeLanguageLabels: Record<LensNoticeLanguage, string> = {
   en: 'EN',
   hi: 'हिंदी',
   ur: 'اردو',
+};
+
+const whatsappNoticeCopy: Record<LensNoticeLanguage, string> = {
+  en: 'Order confirmation and status updates will be sent to the phone number above in this language.',
+  hi: 'ऑर्डर की पुष्टि और स्थिति अपडेट ऊपर दिए गए फोन नंबर पर इसी भाषा में भेजे जाएंगे।',
+  ur: 'آرڈر کی تصدیق اور اسٹیٹس اپڈیٹس اوپر دیے گئے فون نمبر پر اسی زبان میں بھیجی جائیں گی۔',
 };
 
 function phoneInputValue(phone?: string): string {
@@ -59,14 +130,16 @@ function readOrderDraft(): FrameOrderDraft | null {
       productId: draft.productId,
       fulfilment: draft.fulfilment,
       quantity: Math.max(1, Math.min(5, quantity)),
-      whatsappUpdatesOptIn: typeof draft.whatsappUpdatesOptIn === 'boolean' ? draft.whatsappUpdatesOptIn : undefined,
+      whatsappLanguage: draft.whatsappLanguage === 'hi' || draft.whatsappLanguage === 'ur'
+        ? draft.whatsappLanguage
+        : 'en',
     };
   } catch {
     return null;
   }
 }
 
-async function readFrameOrderRuleDiagnostics(uid: string, productId: string) {
+async function readFrameOrderRuleDiagnostics(uid: string, productId: string, requestedPrice: number) {
   const inspectDocument = async (collectionName: 'users' | 'products' | 'frames') => {
     try {
       const documentId = collectionName === 'users' ? uid : productId;
@@ -74,11 +147,15 @@ async function readFrameOrderRuleDiagnostics(uid: string, productId: string) {
       if (!snapshot.exists()) return { collection: collectionName, exists: false };
       const data = snapshot.data();
       if (collectionName === 'users') {
+        const role = typeof data.role === 'string' ? data.role.toLowerCase() : '';
+        const status = typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
         return {
           collection: collectionName,
           exists: true,
           uidMatches: data.uid === undefined || data.uid === null || data.uid === uid,
+          isCustomerRole: role === 'customer',
           role: data.role ?? null,
+          isActiveProfile: status === 'active',
           status: data.status ?? null,
         };
       }
@@ -88,9 +165,16 @@ async function readFrameOrderRuleDiagnostics(uid: string, productId: string) {
         exists: true,
         published: data.published === true,
         stockStatus: data.stockStatus ?? null,
+        frameCode: data.frameCode ?? null,
+        catalogType: data.catalogType ?? data.productType ?? null,
+        requestedPrice,
         prices: Object.fromEntries(priceFields.map((field) => [
           field,
-          { value: data[field] ?? null, type: typeof data[field] },
+          {
+            value: data[field] ?? null,
+            type: typeof data[field],
+            matchesRequestedPrice: typeof data[field] === 'number' && data[field] === requestedPrice,
+          },
         ])),
       };
     } catch (error) {
@@ -113,7 +197,12 @@ export function FrameOrderIntentModal() {
   const { orderIntentProduct, setOrderIntentProduct } = useStorefront();
   const { user, profile, loading: authLoading } = useAuth();
   const location = useLocation();
-  const customerProfile = user && profile && user.uid === profile.uid && profile.role === 'CUSTOMER'
+  const isInactiveCustomer = Boolean(
+    user && profile && user.uid === profile.uid
+    && profile.role === 'CUSTOMER' && profile.status !== 'ACTIVE',
+  );
+  const customerProfile = user && profile && user.uid === profile.uid
+    && profile.role === 'CUSTOMER' && profile.status === 'ACTIVE'
     ? profile
     : null;
   const [fulfilment, setFulfilment] = useState<'HOME_DELIVERY' | 'SHOWROOM_COLLECTION'>('SHOWROOM_COLLECTION');
@@ -123,11 +212,11 @@ export function FrameOrderIntentModal() {
   const [customerName, setCustomerName] = useState(customerProfile?.fullName ?? '');
   const [customerPhone, setCustomerPhone] = useState(phoneInputValue(customerProfile?.phone));
   const [customerEmail, setCustomerEmail] = useState(customerProfile?.email || customerProfile?.authEmail || '');
-  const [whatsappUpdatesOptIn, setWhatsappUpdatesOptIn] = useState(false);
   const [lensNoticeLanguage, setLensNoticeLanguage] = useState<LensNoticeLanguage>('en');
   const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [successOrderCode, setSuccessOrderCode] = useState('');
+  const [successWhatsAppUrl, setSuccessWhatsAppUrl] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!orderIntentProduct) {
@@ -136,6 +225,7 @@ export function FrameOrderIntentModal() {
     }
     if (authLoading) return;
     setSuccessOrderCode('');
+    setSuccessWhatsAppUrl('');
     const savedDraft = readOrderDraft();
     if (!customerProfile || (savedDraft && savedDraft.userId !== customerProfile.uid)) {
       try {
@@ -155,7 +245,7 @@ export function FrameOrderIntentModal() {
       setCustomerName(customerProfile?.fullName ?? '');
       setCustomerPhone(phoneInputValue(customerProfile?.phone));
       setCustomerEmail(customerProfile?.email || customerProfile?.authEmail || '');
-      setWhatsappUpdatesOptIn(draft.whatsappUpdatesOptIn ?? false);
+      setLensNoticeLanguage(draft.whatsappLanguage);
     } else {
       setFulfilment('SHOWROOM_COLLECTION');
       setQuantity(1);
@@ -164,7 +254,7 @@ export function FrameOrderIntentModal() {
       setCustomerName(customerProfile?.fullName ?? '');
       setCustomerPhone(phoneInputValue(customerProfile?.phone));
       setCustomerEmail(customerProfile?.email || customerProfile?.authEmail || '');
-      setWhatsappUpdatesOptIn(false);
+      setLensNoticeLanguage('en');
     }
     setHydratedDraftKey(customerProfile
       ? `${customerProfile.uid}:${orderIntentProduct.id}`
@@ -188,20 +278,19 @@ export function FrameOrderIntentModal() {
         productId: orderIntentProduct.id,
         fulfilment,
         quantity,
-        whatsappUpdatesOptIn,
+        whatsappLanguage: lensNoticeLanguage,
       } satisfies FrameOrderDraft));
     } catch {
       setError('Order details could not be saved on this device. Please keep this page open.');
     }
-  }, [customerProfile?.uid, orderIntentProduct, hydratedDraftKey, fulfilment, quantity, whatsappUpdatesOptIn]);
+  }, [customerProfile?.uid, orderIntentProduct, hydratedDraftKey, fulfilment, quantity, lensNoticeLanguage]);
 
   const clearCustomerDetails = () => {
-    setCustomerName(customerProfile?.fullName ?? '');
-    setCustomerPhone(phoneInputValue(customerProfile?.phone));
-    setCustomerEmail(customerProfile?.email || customerProfile?.authEmail || '');
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerEmail('');
     setDeliveryAddress('');
     setLandmark('');
-    setWhatsappUpdatesOptIn(false);
     setError('');
   };
 
@@ -229,6 +318,23 @@ export function FrameOrderIntentModal() {
           <p className="text-sm leading-relaxed text-charcoal-600">
             {orderIntentProduct.name} · Frame only · {formatInr(estimatedTotal)} frame subtotal · {fulfilment === 'HOME_DELIVERY' ? 'Local Home Delivery (COD)' : 'Collect from Showroom'}
           </p>
+          <p className="rounded-xl bg-[#F6F1E7] p-3 text-left text-xs leading-relaxed text-charcoal-700">
+            WhatsApp order confirmation is being sent to {normalizePhone(customerPhone) ?? 'the phone number provided'} in {lensNoticeLanguageLabels[lensNoticeLanguage]}.
+          </p>
+          <div className="space-y-2 text-left">
+            <a
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#16845B] px-4 py-3 text-sm font-semibold text-white transition hover:bg-[#116B49] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#16845B] focus-visible:ring-offset-2"
+              href={successWhatsAppUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              <MessageCircle aria-hidden="true" className="h-4 w-4" />
+              Send Order on WhatsApp
+            </a>
+            <p className="text-center text-xs leading-relaxed text-charcoal-600">
+              Opens a prefilled message to the Govandi showroom. Tap Send in WhatsApp to share it.
+            </p>
+          </div>
           <p className="rounded-xl bg-bronze-50 p-3 text-left text-xs text-charcoal-700">
             Power or prescription lenses require a showroom visit or a call to our optical team.
           </p>
@@ -268,7 +374,11 @@ export function FrameOrderIntentModal() {
       >
         <div className="space-y-4">
           <div className="flex items-center gap-4 rounded-2xl border border-ivory-300 bg-white p-4">
-            <img src={orderIntentProduct.images[0]?.imageUrl} alt={orderIntentProduct.name} className="h-20 w-24 rounded-xl border border-ivory-200 object-cover" />
+            <img
+              src={orderIntentProduct.images[0]?.imageUrl}
+              alt={orderIntentProduct.name}
+              className="h-20 w-24 rounded-xl border border-ivory-200 object-cover"
+            />
             <div>
               <p className="text-xs font-semibold text-bronze-700">{orderIntentProduct.frameCode}</p>
               <p className="font-display mt-1 text-lg font-semibold text-charcoal-950">{orderIntentProduct.name}</p>
@@ -302,6 +412,7 @@ export function FrameOrderIntentModal() {
     const resolvedName = customerName.trim();
     const normalizedPhone = normalizePhone(customerPhone);
     const resolvedEmail = customerEmail.trim();
+    const productName = orderIntentProduct.name.trim();
     if (resolvedName.length < 2 || resolvedName.length > 80) {
       setError('Enter your full name (2–80 characters).');
       return;
@@ -310,27 +421,38 @@ export function FrameOrderIntentModal() {
       setError('Enter a valid Indian mobile number with 10 digits.');
       return;
     }
-    if (resolvedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)) {
-      setError('Enter a valid email address or leave it blank.');
+    if (resolvedEmail.length > 254 || (resolvedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail))) {
+      setError('Enter a valid email address under 255 characters or leave it blank.');
       return;
     }
-    if (fulfilment === 'HOME_DELIVERY' && deliveryAddress.trim().length < 10) {
-      setError('Enter your complete local delivery address.');
+    if (productName.length < 2) {
+      setError('This frame has incomplete catalogue details. Refresh the catalogue and try again.');
       return;
     }
-    if (fulfilment === 'HOME_DELIVERY' && landmark.trim().length < 2) {
-      setError('Enter a nearby landmark for local delivery.');
+    if (fulfilment === 'HOME_DELIVERY'
+      && (deliveryAddress.trim().length < 10 || deliveryAddress.trim().length > 500)) {
+      setError('Enter your complete local delivery address (10–500 characters).');
+      return;
+    }
+    if (fulfilment === 'HOME_DELIVERY'
+      && (landmark.trim().length < 2 || landmark.trim().length > 120)) {
+      setError('Enter a nearby landmark for local delivery (2–120 characters).');
       return;
     }
     if (orderIntentProduct.stockStatus !== 'AVAILABLE') {
       setError('This frame is currently unavailable. Please contact the showroom.');
       return;
     }
+    if (isInactiveCustomer) {
+      setError('Your customer account is inactive. Contact the showroom to reactivate it before ordering.');
+      return;
+    }
     if (!Number.isFinite(orderIntentProduct.frameOnlyPriceInr)
       || orderIntentProduct.frameOnlyPriceInr < 450
       || !Number.isFinite(normalizedQuantity)
       || normalizedQuantity < 1
-      || normalizedQuantity > 5) {
+      || normalizedQuantity > 5
+      || !Number.isFinite(estimatedTotal)) {
       setError('This frame price or quantity is invalid. Refresh the catalog and try again.');
       return;
     }
@@ -343,14 +465,33 @@ export function FrameOrderIntentModal() {
       setError('Your Firebase sign-in session no longer matches this customer account. Sign in again and retry.');
       return;
     }
+    const orderCollection = 'frameOnlyOrders';
     setBusy(true);
     setError('');
     try {
       if (!isFirebaseConfigured) throw new Error('Order services are not configured yet.');
-      const orderCollection = 'frameOnlyOrders';
       const orderRef = doc(collection(db, orderCollection));
       const orderCode = `EMO-${orderRef.id.toUpperCase()}`;
       const fulfillmentType = fulfilment === 'HOME_DELIVERY' ? 'HOME_DELIVERY' : 'SHOWROOM_PICKUP';
+      const whatsappUpdatesOptIn = true;
+      const fulfillmentPayload: FrameOnlyFulfillmentPayload = fulfilment === 'HOME_DELIVERY'
+        ? {
+          fulfillmentType: 'HOME_DELIVERY',
+          handoverMethod: 'HOME_DELIVERY',
+          deliveryMethod: 'LOCAL_HOME_DELIVERY',
+          fulfilmentMethod: 'HOME_DELIVERY',
+          deliveryAddress: deliveryAddress.trim(),
+          landmark: landmark.trim(),
+          paymentMethod: 'COD',
+        }
+        : {
+          fulfillmentType: 'SHOWROOM_PICKUP',
+          handoverMethod: 'SHOWROOM_COLLECTION',
+          deliveryMethod: 'SHOWROOM_COLLECTION',
+          fulfilmentMethod: 'SHOWROOM_COLLECTION',
+          pickupHours: SHOWROOM_HOURS,
+          paymentMethod: 'PAY_AT_SHOWROOM',
+        };
       const orderPayload = {
         orderCode,
         userId: customerProfile.uid,
@@ -363,7 +504,7 @@ export function FrameOrderIntentModal() {
         items: [{
           productId: orderIntentProduct.id,
           frameCode: orderIntentProduct.frameCode,
-          name: orderIntentProduct.name,
+          name: productName,
           imageUrl: orderIntentProduct.images[0]?.imageUrl ?? '',
           quantity: normalizedQuantity,
           unitPriceInr: orderIntentProduct.frameOnlyPriceInr,
@@ -372,20 +513,13 @@ export function FrameOrderIntentModal() {
         }],
         productId: orderIntentProduct.id,
         frameCode: orderIntentProduct.frameCode,
-        productName: orderIntentProduct.name,
+        productName,
         imageUrl: orderIntentProduct.images[0]?.imageUrl ?? '',
         quantity: normalizedQuantity,
         frameOnlyPriceInr: orderIntentProduct.frameOnlyPriceInr,
         totalInr: estimatedTotal,
         totalAmount: estimatedTotal,
-        fulfillmentType,
-        handoverMethod: fulfilment,
-        deliveryMethod: fulfilment === 'HOME_DELIVERY' ? 'LOCAL_HOME_DELIVERY' : 'SHOWROOM_COLLECTION',
-        fulfilmentMethod: fulfilment,
-        ...(fulfilment === 'HOME_DELIVERY'
-          ? { deliveryAddress: deliveryAddress.trim(), landmark: landmark.trim() }
-          : {}),
-        paymentMethod: fulfilment === 'HOME_DELIVERY' ? 'COD' : 'PAY_AT_SHOWROOM',
+        ...fulfillmentPayload,
         paymentStatus: 'UNPAID',
         lensesIncluded: false,
         lensPlan: 'FRAME_ONLY',
@@ -397,9 +531,13 @@ export function FrameOrderIntentModal() {
         statusUpdatedAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      };
+      } satisfies FrameOnlyOrderPayload;
       if (import.meta.env.DEV) {
-        const ruleDocumentDiagnostics = await readFrameOrderRuleDiagnostics(authUid, orderIntentProduct.id);
+        const ruleDocumentDiagnostics = await readFrameOrderRuleDiagnostics(
+          authUid,
+          orderIntentProduct.id,
+          orderIntentProduct.frameOnlyPriceInr,
+        );
         console.info('[frame-order] Firestore create request', {
           collection: orderCollection,
           documentPath: orderRef.path,
@@ -412,17 +550,24 @@ export function FrameOrderIntentModal() {
           payloadSummary: {
             productId: orderIntentProduct.id,
             frameOnlyPriceInr: orderIntentProduct.frameOnlyPriceInr,
+            isPreviewFallback: orderIntentProduct.id.startsWith('prev-'),
             quantity: normalizedQuantity,
             totalAmount: estimatedTotal,
             fulfillmentType,
             paymentMethod: fulfilment === 'HOME_DELIVERY' ? 'COD' : 'PAY_AT_SHOWROOM',
             includesDeliveryAddress: fulfilment === 'HOME_DELIVERY',
+            includesPickupDetails: fulfilment === 'SHOWROOM_COLLECTION',
           },
           ruleDocumentDiagnostics,
         });
       }
       await setDoc(orderRef, orderPayload);
+      if (auth.currentUser?.uid !== authUid) {
+        setError(`Order ${orderCode} was saved to the previous account. Do not submit it again; sign back in to that account to view it.`);
+        return;
+      }
       setSuccessOrderCode(orderCode);
+      setSuccessWhatsAppUrl(buildMetroOpticsWhatsAppUrl(orderPayload));
       setDeliveryAddress('');
       setLandmark('');
       try {
@@ -431,26 +576,49 @@ export function FrameOrderIntentModal() {
         console.error('Could not clear the confirmed frame order draft', storageError);
       }
     } catch (submitError) {
-      if (import.meta.env.DEV) {
-        console.error('[frame-order] Firestore create failed', {
-          collection: 'frameOnlyOrders',
-          authUid: auth.currentUser?.uid ?? null,
-          profileUid: customerProfile.uid,
-          payloadKeys: [
-            'orderCode', 'userId', 'customerId', 'customerName', 'customerPhone',
-            'customerEmail', 'whatsappUpdatesOptIn', 'whatsappConsentAt', 'items',
-            'productId', 'frameCode', 'productName', 'imageUrl', 'quantity',
-            'frameOnlyPriceInr', 'totalInr', 'totalAmount', 'fulfillmentType',
-            'handoverMethod', 'deliveryMethod', 'fulfilmentMethod', 'paymentMethod',
-            'paymentStatus', 'lensesIncluded', 'lensPlan', 'status', 'cancelReason',
-            'cancelledBy', 'expectedFulfillment', 'statusNote', 'statusUpdatedAt',
-            'createdAt', 'updatedAt',
-            ...(fulfilment === 'HOME_DELIVERY' ? ['deliveryAddress', 'landmark'] : []),
-          ],
-        });
-      }
+      const currentUser = auth.currentUser;
+      const errorCode = typeof submitError === 'object' && submitError !== null && 'code' in submitError
+        ? String(submitError.code)
+        : 'unknown';
+      const ruleDocumentDiagnostics = currentUser
+        ? await readFrameOrderRuleDiagnostics(
+            currentUser.uid,
+            orderIntentProduct.id,
+            orderIntentProduct.frameOnlyPriceInr,
+          )
+        : null;
+      console.error('[frame-order] Firestore create failed', {
+        collection: orderCollection,
+        isSignedIn: currentUser !== null,
+        uid: currentUser?.uid ?? null,
+        profileUid: customerProfile.uid,
+        profileRole: customerProfile.role,
+        profileStatus: customerProfile.status,
+        errorCode,
+        error: submitError,
+        productId: orderIntentProduct.id,
+        frameCode: orderIntentProduct.frameCode,
+        requestedPrice: orderIntentProduct.frameOnlyPriceInr,
+        isPreviewFallback: orderIntentProduct.id.startsWith('prev-'),
+        fulfillment: fulfilment,
+        ruleDocumentDiagnostics,
+        payloadKeys: [
+          'orderCode', 'userId', 'customerId', 'customerName', 'customerPhone',
+          'customerEmail', 'whatsappUpdatesOptIn', 'whatsappConsentAt', 'items',
+          'productId', 'frameCode', 'productName', 'imageUrl', 'quantity',
+          'frameOnlyPriceInr', 'totalInr', 'totalAmount', 'fulfillmentType',
+          'handoverMethod', 'deliveryMethod', 'fulfilmentMethod', 'paymentMethod',
+          'paymentStatus', 'lensesIncluded', 'lensPlan', 'status', 'cancelReason',
+          'cancelledBy', 'expectedFulfillment', 'statusNote', 'statusUpdatedAt',
+          'createdAt', 'updatedAt',
+          ...(fulfilment === 'SHOWROOM_COLLECTION' ? ['pickupHours'] : []),
+          ...(fulfilment === 'HOME_DELIVERY' ? ['deliveryAddress', 'landmark'] : []),
+        ],
+      });
       logFirebaseError('Could not save frame order to Firestore', submitError);
-      setError(formatFirebaseError(submitError, 'Your order request could not be submitted.'));
+      setError(errorCode === 'permission-denied'
+        ? 'Firestore rejected this order under its security rules (permission-denied). This does not necessarily mean you are signed out; the customer profile or selected frame details may not match the deployed rules. Refresh the catalogue and try again. If it continues, contact the showroom and share the browser console diagnostics.'
+        : formatFirebaseError(submitError, 'Your order request could not be submitted.'));
     } finally {
       setBusy(false);
     }
@@ -462,10 +630,10 @@ export function FrameOrderIntentModal() {
       onClose={() => setOrderIntentProduct(null)}
       title="Order this frame"
       subtitle="Frame only · prescription lenses are fitted in-store"
-      maxWidthClass="max-w-2xl"
+      maxWidthClass="max-w-xl"
       mobileSheet
     >
-      <div className="min-w-0 space-y-4 sm:space-y-5">
+      <div className="min-w-0 space-y-3">
         <div className="flex min-w-0 items-center gap-3 rounded-2xl border border-ivory-300 bg-white p-3 sm:gap-4 sm:p-4">
           <img
             src={orderIntentProduct.images[0]?.imageUrl}
@@ -488,7 +656,7 @@ export function FrameOrderIntentModal() {
           </div>
         </div>
 
-        <div className="min-w-0 rounded-2xl border border-ivory-300 bg-ivory-50 p-4">
+        <div className="min-w-0 rounded-2xl border border-ivory-300 bg-ivory-50 p-3 sm:p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-charcoal-950">Customer details</h3>
@@ -505,12 +673,12 @@ export function FrameOrderIntentModal() {
               </button>
             </div>
           </div>
-          <div className="mt-3 grid min-w-0 gap-3 sm:grid-cols-2">
+          <div className="mt-3 grid min-w-0 gap-2.5 sm:grid-cols-2">
             <label className="block min-w-0 space-y-1.5 text-sm font-medium text-charcoal-800">
               Full Name *
               <input
                 autoComplete="name"
-                className="h-11 w-full min-w-0 rounded-xl border border-ivory-300 bg-white px-3 text-sm focus:border-bronze-600 focus:outline-none"
+                className="h-10 w-full min-w-0 rounded-xl border border-ivory-300 bg-white px-3 text-sm focus:border-bronze-600 focus:outline-none"
                 maxLength={80}
                 minLength={2}
                 onChange={(event) => {
@@ -526,7 +694,7 @@ export function FrameOrderIntentModal() {
               Phone Number *
               <input
                 autoComplete="tel"
-                className="h-11 w-full min-w-0 rounded-xl border border-ivory-300 bg-white px-3 text-sm focus:border-bronze-600 focus:outline-none"
+                className="h-10 w-full min-w-0 rounded-xl border border-ivory-300 bg-white px-3 text-sm focus:border-bronze-600 focus:outline-none"
                 inputMode="numeric"
                 maxLength={10}
                 onChange={(event) => {
@@ -543,7 +711,7 @@ export function FrameOrderIntentModal() {
               Email
               <input
                 autoComplete="email"
-                className="h-11 w-full min-w-0 rounded-xl border border-ivory-300 bg-white px-3 text-sm focus:border-bronze-600 focus:outline-none"
+                className="h-10 w-full min-w-0 rounded-xl border border-ivory-300 bg-white px-3 text-sm focus:border-bronze-600 focus:outline-none"
                 maxLength={254}
                 onChange={(event) => {
                   setCustomerEmail(event.target.value);
@@ -555,18 +723,14 @@ export function FrameOrderIntentModal() {
               />
             </label>
           </div>
-          <label className="mt-3 flex min-w-0 cursor-pointer items-start gap-2.5 rounded-xl border border-ivory-200 bg-white p-3 text-xs leading-relaxed text-charcoal-700">
-            <input
-              checked={whatsappUpdatesOptIn}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[#16845B]"
-              onChange={(event) => setWhatsappUpdatesOptIn(event.target.checked)}
-              type="checkbox"
-            />
-            <span>
-              Send me order and status updates on WhatsApp. This is optional; automated delivery depends on WhatsApp service availability.
-            </span>
-          </label>
-          {!customerProfile && !authLoading ? (
+          <p className="mt-3 rounded-xl border border-emerald-100 bg-white p-3 text-xs leading-relaxed text-charcoal-700">
+            Order confirmation and status updates are automatic through WhatsApp.
+          </p>
+          {isInactiveCustomer ? (
+            <p className="mt-3 text-xs leading-relaxed text-amber-800" role="status">
+              Your customer account is inactive. Contact the showroom to reactivate it before ordering.
+            </p>
+          ) : !customerProfile && !authLoading ? (
             <p className="mt-3 text-xs leading-relaxed text-charcoal-600">
               Sign in with a customer account before placing the order.{' '}
               <Link
@@ -580,10 +744,10 @@ export function FrameOrderIntentModal() {
           ) : null}
         </div>
 
-        <div className="min-w-0 rounded-xl border border-[#D6C7AE] bg-[#FCFBF8] p-4 text-sm text-charcoal-800 sm:p-5">
+        <div className="min-w-0 rounded-xl border border-[#D6C7AE] bg-[#FCFBF8] p-3 text-sm text-charcoal-800 sm:p-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <p className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-wide text-[#5C4B32]">Frame-only / power-lens notice</p>
-            <div aria-label="Notice language" className="inline-flex shrink-0 rounded-full border border-[#D6C7AE] bg-white p-0.5">
+            <div aria-label="Order notice and WhatsApp language" className="inline-flex shrink-0 rounded-full border border-[#D6C7AE] bg-white p-0.5">
               {(Object.keys(lensNoticeLanguageLabels) as LensNoticeLanguage[]).map((language) => (
                 <button
                   aria-pressed={lensNoticeLanguage === language}
@@ -610,6 +774,9 @@ export function FrameOrderIntentModal() {
           >
             {lensNoticeCopy[lensNoticeLanguage]}
           </p>
+          <p className="mt-2 text-xs leading-relaxed text-charcoal-600">
+            {whatsappNoticeCopy[lensNoticeLanguage]}
+          </p>
         </div>
 
         <section className="min-w-0 space-y-2">
@@ -619,7 +786,7 @@ export function FrameOrderIntentModal() {
               type="button"
               aria-pressed={fulfilment === 'SHOWROOM_COLLECTION'}
               onClick={() => setFulfilment('SHOWROOM_COLLECTION')}
-              className={`min-w-0 rounded-2xl border p-3 text-left transition sm:p-4 ${
+              className={`min-w-0 rounded-2xl border p-3 text-left transition ${
                 fulfilment === 'SHOWROOM_COLLECTION'
                   ? 'border-charcoal-900 bg-white shadow-xs'
                   : 'border-ivory-300 bg-ivory-100/60 hover:bg-white'
@@ -636,7 +803,7 @@ export function FrameOrderIntentModal() {
               type="button"
               aria-pressed={fulfilment === 'HOME_DELIVERY'}
               onClick={() => setFulfilment('HOME_DELIVERY')}
-              className={`min-w-0 rounded-2xl border p-3 text-left transition sm:p-4 ${
+              className={`min-w-0 rounded-2xl border p-3 text-left transition ${
                 fulfilment === 'HOME_DELIVERY'
                   ? 'border-charcoal-900 bg-white shadow-xs'
                   : 'border-ivory-300 bg-ivory-100/60 hover:bg-white'
@@ -733,7 +900,7 @@ export function FrameOrderIntentModal() {
           </div>
           <Button
             className="h-11 min-w-[132px] shrink-0 px-4 text-xs font-bold sm:h-12 sm:px-6 sm:text-sm"
-            disabled={busy || authLoading || orderIntentProduct.stockStatus !== 'AVAILABLE'}
+            disabled={busy || authLoading || !customerProfile || orderIntentProduct.stockStatus !== 'AVAILABLE'}
             onClick={() => void submitOrder()}
           >
             {busy ? 'Submitting...' : 'Confirm Order'}

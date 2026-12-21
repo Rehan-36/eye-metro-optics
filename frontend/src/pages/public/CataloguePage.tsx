@@ -3,15 +3,30 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { PREVIEW_PRODUCTS } from '@/data/devPreviewFixtures';
 import { ProductCard } from '@/components/eyewear/ProductCard';
+import { AudienceFilter } from '@/components/eyewear/AudienceFilter';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Badge } from '@/components/ui/Badge';
 import { BackLink } from '@/components/ui/BackLink';
-import type { Product } from '@/types/eyewear';
+import type { AudienceGender, Product } from '@/types/eyewear';
+import {
+  AUDIENCE_FILTER_OPTIONS,
+  matchesAudience,
+  normalizeAudienceFilter,
+  type AudienceFilterValue,
+} from '@/lib/audience';
+import { normalizeFrameCollectionKey } from '@/lib/frame-catalog';
 import { subscribePublishedFrameProducts } from '@/lib/frames';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 import { isFirebaseConfigured } from '@/lib/firebase';
 
-type SortOption = 'newest' | 'price_asc' | 'price_desc';
+type SortOption = 'recommended' | 'bestsellers' | 'new-arrivals' | 'price_asc' | 'price_desc';
+
+const PRESCRIPTION_AUDIENCE_IMAGES: Record<AudienceGender, string> = {
+  MEN: '/images/audience/men.jpg',
+  WOMEN: '/images/audience/women.jpg',
+  KIDS: '/images/audience/kids.jpg',
+  UNISEX: '/images/audience/unisex.jpg',
+};
 
 const TYPE_CATEGORY_OPTIONS = [
   { type: 'EYEGLASSES', label: 'Frames' },
@@ -45,28 +60,6 @@ const PRICE_RANGES = [
   { value: '5000', label: 'Up to ₹5,000', max: 5000 },
 ] as const;
 
-const AUDIENCE_OPTIONS = [
-  { value: '', label: 'All' },
-  { value: 'MEN', label: 'Men' },
-  { value: 'WOMEN', label: 'Women' },
-  { value: 'KIDS', label: 'Kids' },
-  { value: 'UNISEX', label: 'Unisex' },
-] as const;
-
-function matchesAudience(product: Product, requestedAudience: string): boolean {
-  const audienceCategory = {
-    MEN: 'Men',
-    WOMEN: 'Women',
-    KIDS: 'Kids',
-  }[requestedAudience];
-  if (!audienceCategory) return product.audience === requestedAudience;
-
-  const categories = product.categories ?? [];
-  const hasAudienceCategories = categories.some((category) => ['Men', 'Women', 'Kids'].includes(category));
-  if (hasAudienceCategories) return categories.includes(audienceCategory);
-  return product.audience === requestedAudience || product.audience === 'UNISEX';
-}
-
 function matchesEyewearType(product: Product, requestedType: string): boolean {
   const eyewearTypeCategories: Record<string, string> = {
     EYEGLASSES: 'Eyeglasses',
@@ -81,6 +74,9 @@ function matchesEyewearType(product: Product, requestedType: string): boolean {
 }
 
 function matchesCategory(product: Product, requestedCategory: string): boolean {
+  const audience = normalizeAudienceFilter(requestedCategory);
+  if (audience) return matchesAudience(product, audience);
+
   const normalized = requestedCategory.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   const category = product.categories?.find(
     (value) => value.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized,
@@ -97,6 +93,7 @@ export function CataloguePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [products, setProducts] = useState<Product[]>(PREVIEW_PRODUCTS);
+  const [firestoreProducts, setFirestoreProducts] = useState<Product[] | null>(null);
   const [loading, setLoading] = useState(isFirebaseConfigured);
   const [loadError, setLoadError] = useState('');
 
@@ -104,6 +101,7 @@ export function CataloguePage() {
     if (!isFirebaseConfigured) return;
     return subscribePublishedFrameProducts(
       (firestoreProducts) => {
+        setFirestoreProducts(firestoreProducts);
         setProducts(firestoreProducts.length ? firestoreProducts : PREVIEW_PRODUCTS);
         setLoadError('');
         setLoading(false);
@@ -121,16 +119,30 @@ export function CataloguePage() {
   const category = searchParams.get('category') ?? '';
   const type = searchParams.get('type') ?? '';
   const collection = searchParams.get('collection') ?? '';
+  const normalizedCollection = normalizeFrameCollectionKey(collection) ?? '';
+  const isNewArrivalsCollection = normalizedCollection === 'new-arrivals';
+  const isBestSellersCollection = normalizedCollection === 'best-sellers';
+  const requestedSort = searchParams.get('sort');
+  const sort: SortOption = requestedSort === 'bestsellers'
+    || requestedSort === 'new-arrivals'
+    || requestedSort === 'price_asc'
+    || requestedSort === 'price_desc'
+    ? requestedSort
+    : 'recommended';
+  const catalogueProducts = isBestSellersCollection
+    || (isFirebaseConfigured && (
+      isNewArrivalsCollection
+      || sort === 'bestsellers'
+      || sort === 'new-arrivals'
+    ))
+    ? firestoreProducts ?? []
+    : products;
   const brand = searchParams.get('brand') ?? '';
   const shape = searchParams.get('shape') ?? '';
   const colour = searchParams.get('colour') ?? '';
   const material = searchParams.get('material') ?? '';
   const availability = searchParams.get('availability') ?? '';
   const priceRange = searchParams.get('priceRange') ?? '';
-  const requestedSort = searchParams.get('sort');
-  const sort: SortOption = requestedSort === 'price_asc' || requestedSort === 'price_desc'
-    ? requestedSort
-    : 'newest';
   const selectedType = type.trim().toUpperCase();
   const selectedCategory = category
     || TYPE_CATEGORY_OPTIONS.find((option) => option.type === selectedType)?.label
@@ -146,13 +158,27 @@ export function CataloguePage() {
         fashionframes: 'Fashion Frames',
       }[normalizedCategory] ?? category)
     : TYPE_HEADING_LABELS[selectedType] ?? '';
-  const audienceHeading = audience.trim().toUpperCase() === 'MEN'
+  const isEyeglassesCatalogue = selectedType === 'EYEGLASSES'
+    || normalizedCategory === 'eyeglasses';
+  const isSunglassesCatalogue = selectedType === 'SUNGLASSES'
+    || normalizedCategory === 'sunglasses';
+  const isPrescriptionFramesCatalogue = selectedType === 'PRESCRIPTION_FRAMES'
+    || normalizedCategory === 'prescription'
+    || normalizedCategory === 'prescriptionframes';
+  const isAudiencePanelCatalogue = isEyeglassesCatalogue
+    || isSunglassesCatalogue
+    || isPrescriptionFramesCatalogue;
+  const activeAudience = normalizeAudienceFilter(audience) ?? '';
+  const activeAudienceLabel = AUDIENCE_FILTER_OPTIONS.find(
+    (option) => option.value === activeAudience,
+  )?.label ?? 'selected audience';
+  const audienceHeading = activeAudience === 'MEN'
     ? "Men's"
-    : audience.trim().toUpperCase() === 'WOMEN'
+    : activeAudience === 'WOMEN'
       ? "Women's"
-      : audience.trim().toUpperCase() === 'KIDS'
+      : activeAudience === 'KIDS'
         ? "Kids'"
-        : audience.trim().toUpperCase() === 'UNISEX'
+        : activeAudience === 'UNISEX'
           ? 'Unisex'
           : '';
   const collectionHeading = COLLECTION_HEADING_LABELS[collection.trim().toLowerCase().replace(/_/g, '-')] ?? '';
@@ -160,14 +186,18 @@ export function CataloguePage() {
   const catalogueHeading = audienceHeading && headingBase
     ? `${audienceHeading} ${headingBase}`
     : headingBase || (audienceHeading ? `${audienceHeading} Frames` : 'Eyewear Collection');
-  const activeAudience = audience;
-
+  const audienceScopeProducts = useMemo(
+    () => catalogueProducts.filter((product) => (
+      (!category || matchesCategory(product, category))
+      && (!type || matchesEyewearType(product, type.trim().toUpperCase()))
+    )),
+    [catalogueProducts, category, type],
+  );
   const audienceProducts = useMemo(() => {
-    const requestedAudience = activeAudience.trim().toUpperCase();
-    return requestedAudience
-      ? products.filter((product) => matchesAudience(product, requestedAudience))
-      : products;
-  }, [products, activeAudience]);
+    return activeAudience
+      ? audienceScopeProducts.filter((product) => matchesAudience(product, activeAudience))
+      : audienceScopeProducts;
+  }, [audienceScopeProducts, activeAudience]);
   const brands = useMemo(
     () => Array.from(new Set(audienceProducts.map((p) => p.brand).filter(Boolean) as string[])),
     [audienceProducts],
@@ -205,7 +235,7 @@ export function CataloguePage() {
     setSearchParams(next);
   };
 
-  const updateAudience = (value: string) => {
+  const updateAudience = (value: AudienceFilterValue) => {
     const next = new URLSearchParams(searchParams);
     if (value) next.set('audience', value);
     else next.delete('audience');
@@ -230,27 +260,30 @@ export function CataloguePage() {
     setSearchParams(next);
   };
 
+  const updateSort = (value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (value && value !== 'recommended') next.set('sort', value);
+    else next.delete('sort');
+    if (value === 'bestsellers' || value === 'new-arrivals') next.delete('collection');
+    setSearchParams(next);
+  };
+
   const clearAll = () => setSearchParams(new URLSearchParams());
 
   const filteredProducts = useMemo(() => {
     const term = q.trim().toLowerCase();
-    const requestedAudience = activeAudience.trim().toUpperCase();
-    const requestedCollection = collection.trim().toLowerCase().replace(/_/g, '-');
+    const requestedCollection = normalizedCollection;
     const collectionFlags: Record<string, boolean> = {
       'new-arrivals': true,
       'best-sellers': true,
       trending: true,
       premium: true,
-      'premium-collection': true,
       recommended: true,
-      'recommended-frames': true,
       seasonal: true,
-      'seasonal-collections': true,
       offers: true,
-      'special-offers': true,
     };
 
-    const list = products.filter((p) => {
+    const list = catalogueProducts.filter((p) => {
       if (term) {
         const haystack = [
           p.name,
@@ -277,9 +310,11 @@ export function CataloguePage() {
         if (!haystack.includes(term)) return false;
       }
 
-      if (requestedAudience && !matchesAudience(p, requestedAudience)) return false;
+      if (activeAudience && !matchesAudience(p, activeAudience)) return false;
       if (category && !matchesCategory(p, category)) return false;
       if (type && !matchesEyewearType(p, type.trim().toUpperCase())) return false;
+      if (sort === 'new-arrivals' && !p.isNewArrival) return false;
+      if (sort === 'bestsellers' && !p.isBestSeller) return false;
       if (brand && p.brand?.toLowerCase() !== brand.trim().toLowerCase()) return false;
       if (shape && p.frameShape.toLowerCase() !== shape.trim().toLowerCase()) return false;
       if (colour && p.frameColour.toLowerCase() !== colour.trim().toLowerCase()) return false;
@@ -295,13 +330,9 @@ export function CataloguePage() {
         'best-sellers': p.isBestSeller,
         trending: p.isTrending,
         premium: p.isPremium,
-        'premium-collection': p.isPremium,
         recommended: p.isRecommended,
-        'recommended-frames': p.isRecommended,
         seasonal: p.isSeasonal,
-        'seasonal-collections': p.isSeasonal,
         offers: p.hasOffer,
-        'special-offers': p.hasOffer,
       };
       if (collectionFlags[requestedCollection] && !matchesCollection[requestedCollection]) return false;
 
@@ -309,17 +340,34 @@ export function CataloguePage() {
     });
 
     return [...list].sort((a, b) => {
+      const createdAt = (value: string) => {
+        const timestamp = Date.parse(value);
+        return Number.isFinite(timestamp) ? timestamp : 0;
+      };
+      const popularity = (product: Product) => Number.isFinite(product.popularityScore)
+        ? product.popularityScore
+        : 0;
       switch (sort) {
         case 'price_asc':
-          return a.frameOnlyPriceInr - b.frameOnlyPriceInr;
+          return Number(a.frameOnlyPriceInr || 0) - Number(b.frameOnlyPriceInr || 0);
         case 'price_desc':
-          return b.frameOnlyPriceInr - a.frameOnlyPriceInr;
-        case 'newest':
+          return Number(b.frameOnlyPriceInr || 0) - Number(a.frameOnlyPriceInr || 0);
+        case 'new-arrivals':
+          return createdAt(b.createdAt) - createdAt(a.createdAt)
+            || a.name.localeCompare(b.name);
+        case 'bestsellers':
+          return popularity(b) - popularity(a)
+            || createdAt(b.createdAt) - createdAt(a.createdAt)
+            || a.name.localeCompare(b.name);
+        case 'recommended':
         default:
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+          return popularity(b) - popularity(a)
+            || Number(b.isRecommended) - Number(a.isRecommended)
+            || createdAt(b.createdAt) - createdAt(a.createdAt)
+            || a.name.localeCompare(b.name);
       }
     });
-  }, [q, activeAudience, category, type, collection, brand, shape, colour, material, availability, priceRange, sort, products]);
+  }, [q, activeAudience, category, type, normalizedCollection, brand, shape, colour, material, availability, priceRange, sort, catalogueProducts]);
 
   const activeFilterCount = [
     activeAudience,
@@ -333,6 +381,10 @@ export function CataloguePage() {
     priceRange,
   ].filter(Boolean).length;
   const hasActiveFilters = activeFilterCount > 0 || Boolean(q);
+  const noAudienceMatches = Boolean(activeAudience)
+    && audienceProducts.length === 0
+    && !loading
+    && !loadError;
   const requestedBackTo = (location.state as { backTo?: unknown } | null)?.backTo;
   const contextualBackTo = typeof requestedBackTo === 'string'
     && requestedBackTo.startsWith('/')
@@ -548,12 +600,14 @@ export function CataloguePage() {
           </div>
 
           <select
-            aria-label="Sort eyewear"
+            aria-label="Sort by"
             value={sort}
-            onChange={(e) => updateParam('sort', e.target.value)}
+            onChange={(e) => updateSort(e.target.value)}
             className="h-10 w-[130px] shrink-0 rounded-full border border-ivory-300 bg-white px-3 text-xs font-semibold text-charcoal-800 focus:border-charcoal-900 focus:outline-none sm:w-auto sm:px-4"
           >
-            <option value="newest">Newest</option>
+            <option value="recommended">Sort by</option>
+            <option value="bestsellers">Bestsellers</option>
+            <option value="new-arrivals">New Arrivals</option>
             <option value="price_asc">Price: Low to High</option>
             <option value="price_desc">Price: High to Low</option>
           </select>
@@ -576,27 +630,12 @@ export function CataloguePage() {
         </div>
       </div>
 
-      <div className="mt-5 flex flex-wrap items-center gap-2" role="group" aria-label="Filter frames by audience">
-        <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-charcoal-500">Audience</span>
-        {AUDIENCE_OPTIONS.map((option) => {
-          const isActive = audience.trim().toUpperCase() === option.value;
-          return (
-            <button
-              key={option.label}
-              type="button"
-              aria-pressed={isActive}
-              onClick={() => updateAudience(option.value)}
-              className={`rounded-full border px-4 py-2 text-sm font-semibold transition-colors ${
-                isActive
-                  ? 'border-charcoal-900 bg-charcoal-900 text-white'
-                  : 'border-ivory-300 bg-white text-charcoal-800 hover:border-bronze-500 hover:text-bronze-800'
-              }`}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
+      <AudienceFilter
+        imageSources={isPrescriptionFramesCatalogue ? PRESCRIPTION_AUDIENCE_IMAGES : undefined}
+        layout={isAudiencePanelCatalogue ? 'cards' : 'pills'}
+        onChange={updateAudience}
+        value={activeAudience}
+      />
 
       {filtersOpen ? (
         <div className="fixed inset-0 z-[60]">
@@ -647,8 +686,12 @@ export function CataloguePage() {
         {filteredProducts.length === 0 ? (
           <EmptyState
             icon={<Search className="h-6 w-6" />}
-            title="No matching frames found"
-            description="Try clearing a filter or searching by another frame code, colour, or shape (for example EM-1625, Round, or Black)."
+            title={noAudienceMatches
+              ? `No ${activeAudienceLabel} frames in this catalog`
+              : 'No matching frames found'}
+            description={noAudienceMatches
+              ? `No ${activeAudienceLabel.toLowerCase()} frames match the selected category. Choose All or another audience.`
+              : 'Try clearing a filter or searching by another frame code, colour, or shape (for example EM-1625, Round, or Black).'}
             actionLabel="Clear Search & Filters"
             onAction={clearAll}
           />

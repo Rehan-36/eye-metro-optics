@@ -7,17 +7,27 @@ import {
 
 const order = {
   customerName: 'Rehan Shaikh',
+  customerPhone: '+91 9876543210',
   orderCode: 'EMO-12345678',
+  productCategory: 'Sunglasses',
   productName: 'Metro Classic',
   frameCode: 'MO-101',
+  frameOnlyPriceInr: 1249,
   quantity: 2,
   totalAmount: 2498,
   fulfillmentType: 'HOME_DELIVERY',
+  deliveryAddress: '10 Main Road, Mumbai',
+  landmark: 'Near City Mall',
+  pickupAddress: 'Eye Metro Optics, Govandi, Mumbai',
+  pickupHours: 'Mon-Sun: 10:30 AM - 9:30 PM',
+  whatsappLanguage: 'en',
   status: 'OUT_FOR_DELIVERY',
   items: [{
     name: 'Metro Classic',
     frameCode: 'MO-101',
+    category: 'Sunglasses',
     quantity: 2,
+    unitPriceInr: 1249,
   }],
 };
 
@@ -33,12 +43,28 @@ describe('WhatsApp order notification templates', () => {
     expect(buildOrderTemplateParameters(order, '12345678')).toEqual([
       'Rehan Shaikh',
       'EMO-12345678',
-      'Metro Classic (MO-101)',
+      'Metro Classic · SKU MO-101 · Category Sunglasses',
       '2',
-      '₹2,498',
-      'Local Home Delivery',
+      'Unit price ₹1,249 × 2 = Total ₹2,498',
+      'Local home delivery · Address: 10 Main Road, Mumbai · Landmark: Near City Mall · Customer phone: +91 9876543210',
       'Power or prescription lenses require a showroom visit or contact with our optical team.',
     ]);
+  });
+
+  it('localizes automatic order details for Hindi and Urdu', () => {
+    const hindi = buildOrderTemplateParameters({ ...order, whatsappLanguage: 'hi' }, '12345678');
+    expect(hindi[2]).toContain('श्रेणी Sunglasses');
+    expect(hindi[4]).toBe('प्रति फ्रेम कीमत ₹1,249 × 2 = कुल ₹2,498');
+    expect(hindi[5]).toContain('स्थानीय होम डिलीवरी');
+    expect(hindi[5]).toContain('ग्राहक का फोन: +91 9876543210');
+    expect(hindi[6]).toContain('पावर या प्रिस्क्रिप्शन लेंस');
+
+    const urdu = buildOrderTemplateParameters({ ...order, whatsappLanguage: 'ur' }, '12345678');
+    expect(urdu[2]).toContain('قسم Sunglasses');
+    expect(urdu[4]).toBe('فی فریم قیمت ₹1,249 × 2 = کل ₹2,498');
+    expect(urdu[5]).toContain('مقامی ہوم ڈیلیوری');
+    expect(urdu[5]).toContain('گاہک کا فون: +91 9876543210');
+    expect(urdu[6]).toContain('پاور یا نسخے کے لینز');
   });
 
   it('uses a customer-friendly status label and collection method for status changes', () => {
@@ -50,10 +76,10 @@ describe('WhatsApp order notification templates', () => {
       'Rehan Shaikh',
       'EMO-12345678',
       'Ready for showroom pickup',
-      'Metro Classic (MO-101)',
+      'Metro Classic · SKU MO-101 · Category Sunglasses',
       '2',
-      '₹2,498',
-      'Showroom Pickup',
+      'Unit price ₹1,249 × 2 = Total ₹2,498',
+      'Showroom pickup · Eye Metro Optics, Govandi, Mumbai · Mon-Sun: 10:30 AM - 9:30 PM · Customer phone: +91 9876543210',
       'Power or prescription lenses require a showroom visit or contact with our optical team.',
     ]);
   });

@@ -13,14 +13,35 @@ service cloud.firestore {
     function activeProfile(uid) {
       return exists(/databases/$(database)/documents/users/$(uid))
         && get(/databases/$(database)/documents/users/$(uid)).data.status is string
-        && get(/databases/$(database)/documents/users/$(uid)).data.status.matches('(?i)^\\s*active\\s*$');
+        && get(/databases/$(database)/documents/users/$(uid)).data.status.matches('(?i)^\\s*active\\s*$')
+        && (
+          !('uid' in get(/databases/$(database)/documents/users/$(uid)).data)
+          || get(/databases/$(database)/documents/users/$(uid)).data.uid == null
+          || get(/databases/$(database)/documents/users/$(uid)).data.uid == uid
+        );
     }
 
     function customer() {
       return signedIn()
         && request.auth.uid != '3qslCSeCdVaD4tJnMnWnoXBGelf2'
         && activeProfile(request.auth.uid)
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['customer', 'CUSTOMER'];
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role is string
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.matches('(?i)^\\s*customer\\s*$');
+    }
+
+    function customerPhoneMatchesProfile(customerPhone, profilePhone) {
+      return profilePhone is string
+        && (
+          customerPhone == profilePhone
+          || (
+            profilePhone.matches('^[6-9][0-9]{9}$')
+            && customerPhone == '+91' + profilePhone
+          )
+          || (
+            profilePhone.matches('^91[6-9][0-9]{9}$')
+            && customerPhone == '+' + profilePhone
+          )
+        );
     }
 
     function customerOwnsOrder(orderData) {
@@ -38,6 +59,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && (
           !('uid' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.uid == null
           || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.uid == request.auth.uid
         )
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'ADMIN']
@@ -71,10 +93,10 @@ service cloud.firestore {
             customer()
             && request.resource.data.customerId == request.auth.uid
             && request.resource.data.userId == request.auth.uid
-            && request.resource.data.customerName
-              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.fullName
-            && request.resource.data.customerPhone
-              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone
+            && customerPhoneMatchesProfile(
+              request.resource.data.customerPhone,
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone
+            )
           )
         );
     }
@@ -239,6 +261,296 @@ service cloud.firestore {
       );
     }
 
+    // Built-in fallback frames are orderable only when no persisted item overrides their ID.
+    function orderMatchesLocalPreviewFrame() {
+      return !exists(/databases/$(database)/documents/products/$(request.resource.data.productId))
+        && !exists(/databases/$(database)/documents/frames/$(request.resource.data.productId))
+        && (
+          (
+            request.resource.data.productId == 'prev-em-1625'
+            && request.resource.data.frameCode == 'EM-1625'
+            && request.resource.data.productName == 'Aurelia Brushed Gold Optical'
+            && request.resource.data.imageUrl == '/images/frame-aviator-gold.jpg'
+            && request.resource.data.frameOnlyPriceInr == 999
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1630'
+            && request.resource.data.frameCode == 'EM-1630'
+            && request.resource.data.productName == 'Verona Matte Obsidian Square'
+            && request.resource.data.imageUrl == '/images/frame-wayfarer-black.jpg'
+            && request.resource.data.frameOnlyPriceInr == 750
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1640'
+            && request.resource.data.frameCode == 'EM-1640'
+            && request.resource.data.productName == 'Solis Tortoise Keyhole Round'
+            && request.resource.data.imageUrl == '/images/frame-round-tortoise.jpg'
+            && request.resource.data.frameOnlyPriceInr == 999
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1702'
+            && request.resource.data.frameCode == 'EM-1702'
+            && request.resource.data.productName == 'Solstice Champagne & Emerald Sun'
+            && request.resource.data.imageUrl == '/images/frame-sun-emerald.jpg'
+            && request.resource.data.frameOnlyPriceInr == 1299
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1810'
+            && request.resource.data.frameCode == 'EM-1810'
+            && request.resource.data.productName == 'Junior Flex Active Navy'
+            && request.resource.data.imageUrl == '/images/frame-kids-navy.jpg'
+            && request.resource.data.frameOnlyPriceInr == 450
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1711'
+            && request.resource.data.frameCode == 'EM-1711'
+            && request.resource.data.productName == 'Coastline Amber Round Sun'
+            && request.resource.data.imageUrl == '/images/frame-sun-amber-round.jpg'
+            && request.resource.data.frameOnlyPriceInr == 750
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1712'
+            && request.resource.data.frameCode == 'EM-1712'
+            && request.resource.data.productName == 'Luna Champagne Circle Sun'
+            && request.resource.data.imageUrl == '/images/frame-sun-champagne-round.jpg'
+            && request.resource.data.frameOnlyPriceInr == 999
+          )
+          || (
+            request.resource.data.productId == 'prev-em-1713'
+            && request.resource.data.frameCode == 'EM-1713'
+            && request.resource.data.productName == 'Aster Blush Square Sun'
+            && request.resource.data.imageUrl == '/images/frame-sun-blush-square.jpg'
+            && request.resource.data.frameOnlyPriceInr == 599
+          )
+        );
+    }
+
+    function orderMatchesPublishedContactLensPrice() {
+      return exists(/databases/$(database)/documents/products/$(request.resource.data.productId))
+        && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.published == true
+        && (
+          (
+            'catalogType' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.catalogType == 'CONTACT_LENS'
+          )
+          || (
+            'productType' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.productType == 'CONTACT_LENS'
+          )
+        )
+        && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.contactLensGroup
+          == request.resource.data.contactLensGroup
+        && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.contactLensSubType
+          == request.resource.data.contactLensSubType
+        && (
+          (
+            'priceInr' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.priceInr is number
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.priceInr
+              == request.resource.data.priceInr
+          )
+          || (
+            'price' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.price is number
+            && get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.price
+              == request.resource.data.priceInr
+          )
+        )
+        && (
+          !('stockStatus' in get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data)
+          || get(/databases/$(database)/documents/products/$(request.resource.data.productId)).data.stockStatus != 'UNAVAILABLE'
+        );
+    }
+
+    function orderMatchesLocalContactLensStarter() {
+      return (
+        request.resource.data.productId == 'starter-distance-power'
+        && request.resource.data.contactLensCode == 'CL-STARTER-DISTANCE'
+        && request.resource.data.productName == 'Clear Daily Contact Lenses'
+        && request.resource.data.contactLensGroup == 'CLEAR_CONTACTS'
+        && request.resource.data.contactLensSubType == 'DISTANCE_POWER'
+        && request.resource.data.imageUrl == '/images/contact-lenses/clear-distance-power.jpg'
+        && request.resource.data.priceInr == 499
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-clear_contacts-distance_power)
+      ) || (
+        request.resource.data.productId == 'starter-toric-cylindrical'
+        && request.resource.data.contactLensCode == 'CL-STARTER-TORIC'
+        && request.resource.data.productName == 'Toric Contact Lenses'
+        && request.resource.data.contactLensGroup == 'CLEAR_CONTACTS'
+        && request.resource.data.contactLensSubType == 'TORIC_CYLINDRICAL'
+        && request.resource.data.imageUrl == '/images/contact-lenses/clear-toric-cylindrical.jpg'
+        && request.resource.data.priceInr == 999
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-clear_contacts-toric_cylindrical)
+      ) || (
+        request.resource.data.productId == 'starter-multi-focal'
+        && request.resource.data.contactLensCode == 'CL-STARTER-MULTIFOCAL'
+        && request.resource.data.productName == 'Multi-Focal Contact Lenses'
+        && request.resource.data.contactLensGroup == 'CLEAR_CONTACTS'
+        && request.resource.data.contactLensSubType == 'MULTI_FOCAL'
+        && request.resource.data.imageUrl == '/images/contact-lenses/clear-multifocal.jpg'
+        && request.resource.data.priceInr == 1299
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-clear_contacts-multi_focal)
+      ) || (
+        request.resource.data.productId == 'starter-colour-zero-power'
+        && request.resource.data.contactLensCode == 'CL-STARTER-COLOUR-ZERO'
+        && request.resource.data.productName == 'Colour Contact Lenses — Zero Power'
+        && request.resource.data.contactLensGroup == 'COLOUR_CONTACTS'
+        && request.resource.data.contactLensSubType == 'ZERO_POWER'
+        && request.resource.data.imageUrl == '/images/contact-lenses/colour-zero-power.jpg'
+        && request.resource.data.priceInr == 399
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-colour_contacts-zero_power)
+      ) || (
+        request.resource.data.productId == 'starter-colour-with-power'
+        && request.resource.data.contactLensCode == 'CL-STARTER-COLOUR-POWER'
+        && request.resource.data.productName == 'Colour Contact Lenses — With Power'
+        && request.resource.data.contactLensGroup == 'COLOUR_CONTACTS'
+        && request.resource.data.contactLensSubType == 'WITH_POWER'
+        && request.resource.data.imageUrl == '/images/contact-lenses/colour-with-power.jpg'
+        && request.resource.data.priceInr == 599
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-colour_contacts-with_power)
+      ) || (
+        request.resource.data.productId == 'starter-colour-combos'
+        && request.resource.data.contactLensCode == 'CL-STARTER-COLOUR-COMBOS'
+        && request.resource.data.productName == 'Colour Contact Lens Combos'
+        && request.resource.data.contactLensGroup == 'COLOUR_CONTACTS'
+        && request.resource.data.contactLensSubType == 'COLOUR_COMBOS'
+        && request.resource.data.imageUrl == '/images/contact-lenses/colour-combos.jpg'
+        && request.resource.data.priceInr == 799
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-colour_contacts-colour_combos)
+      ) || (
+        request.resource.data.productId == 'starter-solution-accessories'
+        && request.resource.data.contactLensCode == 'CL-STARTER-CARE'
+        && request.resource.data.productName == 'Lens Care & Accessories'
+        && request.resource.data.contactLensGroup == 'SOLUTION_ACCESSORIES'
+        && request.resource.data.contactLensSubType == 'SOLUTION_ACCESSORIES'
+        && request.resource.data.imageUrl == '/images/contact-lenses/lens-care-solution.svg'
+        && request.resource.data.priceInr == 249
+        && !exists(/databases/$(database)/documents/products/contact-lens-starter-hidden-solution_accessories-solution_accessories)
+      );
+    }
+
+    function validContactLensOrderCreate() {
+      return validCustomerCreate(request.auth.uid, 'RECEIVED')
+        && request.resource.data.keys().hasAll([
+          'orderCode', 'orderType', 'catalogType', 'userId', 'customerId',
+          'customerName', 'customerPhone', 'customerEmail',
+          'whatsappUpdatesOptIn', 'whatsappConsentAt', 'items',
+          'productId', 'contactLensCode', 'contactLensGroup', 'contactLensSubType',
+          'productName', 'imageUrl', 'quantity', 'priceInr', 'totalInr', 'totalAmount',
+          'fulfillmentType', 'handoverMethod', 'deliveryMethod', 'fulfilmentMethod',
+          'paymentMethod', 'paymentStatus', 'status', 'lensPlan',
+          'cancelReason', 'cancelledBy', 'statusNote', 'statusUpdatedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'orderCode', 'orderType', 'catalogType', 'userId', 'customerId',
+          'customerName', 'customerPhone', 'customerEmail',
+          'whatsappUpdatesOptIn', 'whatsappConsentAt', 'items',
+          'productId', 'contactLensCode', 'contactLensGroup', 'contactLensSubType',
+          'productName', 'imageUrl', 'quantity', 'priceInr', 'totalInr', 'totalAmount',
+          'fulfillmentType', 'handoverMethod', 'deliveryMethod', 'fulfilmentMethod',
+          'paymentMethod', 'paymentStatus', 'status', 'lensPlan',
+          'cancelReason', 'cancelledBy', 'statusNote', 'statusUpdatedAt',
+          'createdAt', 'updatedAt', 'deliveryAddress', 'landmark'
+        ])
+        && request.resource.data.orderType == 'CONTACT_LENS'
+        && request.resource.data.catalogType == 'CONTACT_LENS'
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.status == 'RECEIVED'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.statusUpdatedAt == request.time
+        && request.resource.data.orderCode is string
+        && request.resource.data.orderCode.size() >= 8
+        && request.resource.data.orderCode.size() <= 32
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 2
+        && request.resource.data.customerName.size() <= 80
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.matches('^\\+91[6-9][0-9]{9}$')
+        && request.resource.data.customerEmail is string
+        && request.resource.data.customerEmail.size() <= 254
+        && request.resource.data.whatsappUpdatesOptIn is bool
+        && (
+          (
+            request.resource.data.whatsappUpdatesOptIn == true
+            && request.resource.data.whatsappConsentAt == request.time
+          )
+          || (
+            request.resource.data.whatsappUpdatesOptIn == false
+            && request.resource.data.whatsappConsentAt == null
+          )
+        )
+        && request.resource.data.items is list
+        && request.resource.data.items.size() == 1
+        && request.resource.data.items[0].keys().hasAll([
+          'catalogType', 'productId', 'contactLensCode', 'contactLensGroup',
+          'contactLensSubType', 'name', 'imageUrl', 'quantity', 'unitPriceInr', 'totalInr'
+        ])
+        && request.resource.data.items[0].keys().hasOnly([
+          'catalogType', 'productId', 'contactLensCode', 'contactLensGroup',
+          'contactLensSubType', 'name', 'imageUrl', 'quantity', 'unitPriceInr', 'totalInr'
+        ])
+        && request.resource.data.items[0].catalogType == 'CONTACT_LENS'
+        && request.resource.data.items[0].productId == request.resource.data.productId
+        && request.resource.data.items[0].contactLensCode == request.resource.data.contactLensCode
+        && request.resource.data.items[0].contactLensGroup == request.resource.data.contactLensGroup
+        && request.resource.data.items[0].contactLensSubType == request.resource.data.contactLensSubType
+        && request.resource.data.items[0].name == request.resource.data.productName
+        && request.resource.data.items[0].imageUrl == request.resource.data.imageUrl
+        && request.resource.data.items[0].quantity == request.resource.data.quantity
+        && request.resource.data.items[0].unitPriceInr == request.resource.data.priceInr
+        && request.resource.data.items[0].totalInr == request.resource.data.totalAmount
+        && request.resource.data.productName is string
+        && request.resource.data.productName.size() >= 2
+        && request.resource.data.imageUrl is string
+        && request.resource.data.contactLensCode is string
+        && request.resource.data.contactLensGroup is string
+        && request.resource.data.contactLensSubType is string
+        && request.resource.data.priceInr is number
+        && request.resource.data.priceInr >= 1
+        && (
+          orderMatchesPublishedContactLensPrice()
+          || orderMatchesLocalContactLensStarter()
+        )
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity >= 1
+        && request.resource.data.totalAmount is number
+        && request.resource.data.totalAmount == request.resource.data.priceInr * request.resource.data.quantity
+        && request.resource.data.totalInr == request.resource.data.totalAmount
+        && request.resource.data.lensPlan == 'CONTACT_LENS'
+        && request.resource.data.paymentStatus == 'PENDING'
+        && request.resource.data.cancelReason == null
+        && request.resource.data.cancelledBy == null
+        && request.resource.data.statusNote is string
+        && request.resource.data.statusNote.size() <= 500
+        && (
+          (
+            request.resource.data.fulfillmentType == 'HOME_DELIVERY'
+            && request.resource.data.handoverMethod == 'HOME_DELIVERY'
+            && request.resource.data.fulfilmentMethod == 'HOME_DELIVERY'
+            && request.resource.data.deliveryMethod == 'LOCAL_HOME_DELIVERY'
+            && request.resource.data.deliveryAddress is string
+            && request.resource.data.deliveryAddress.size() >= 10
+            && request.resource.data.deliveryAddress.size() <= 500
+            && request.resource.data.landmark is string
+            && request.resource.data.landmark.size() >= 2
+            && request.resource.data.landmark.size() <= 120
+            && request.resource.data.paymentMethod == 'COD'
+          )
+          || (
+            request.resource.data.fulfillmentType == 'SHOWROOM_PICKUP'
+            && request.resource.data.handoverMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.fulfilmentMethod == 'SHOWROOM_COLLECTION'
+            && request.resource.data.deliveryMethod == 'SHOWROOM_COLLECTION'
+            && !('deliveryAddress' in request.resource.data)
+            && !('landmark' in request.resource.data)
+            && request.resource.data.paymentMethod == 'PAY_AT_SHOWROOM'
+          )
+        );
+    }
+
     match /phoneLookup/{phone} {
       allow get: if true;
       allow list: if false;
@@ -398,7 +710,8 @@ service cloud.firestore {
           ('userId' in resource.data && resource.data.userId == request.auth.uid)
           || ('customerId' in resource.data && resource.data.customerId == request.auth.uid)
         ));
-      allow create: if validCustomerCreate(request.auth.uid, 'RECEIVED')
+      allow create: if (
+        validCustomerCreate(request.auth.uid, 'RECEIVED')
         && request.resource.data.customerName is string
         && request.resource.data.customerName.size() >= 2
         && request.resource.data.customerPhone is string
@@ -420,6 +733,7 @@ service cloud.firestore {
             && request.resource.data.paymentMethod in ['COD', 'COD / Pay at Doorstep']
             && request.resource.data.quantity is int
             && request.resource.data.quantity >= 1
+            && request.resource.data.quantity <= 5
             && request.resource.data.totalAmount is number
             && request.resource.data.totalAmount
               == request.resource.data.frameOnlyPriceInr * request.resource.data.quantity
@@ -439,7 +753,8 @@ service cloud.firestore {
             !('handoverMethod' in request.resource.data)
             && request.resource.data.paymentMethod == 'CASH_OR_IN_PERSON_UPI'
           )
-        );
+        )
+      ) || validContactLensOrderCreate();
       allow update: if isAdmin() || customerCanCancelLegacyOrder();
       allow delete: if isAdmin();
 
@@ -469,7 +784,7 @@ service cloud.firestore {
           'items', 'productId', 'frameCode', 'productName',
           'imageUrl', 'quantity', 'frameOnlyPriceInr', 'totalInr', 'totalAmount',
           'fulfillmentType', 'handoverMethod', 'deliveryMethod', 'fulfilmentMethod',
-          'deliveryAddress', 'landmark', 'paymentMethod', 'paymentStatus',
+          'deliveryAddress', 'landmark', 'pickupHours', 'paymentMethod', 'paymentStatus',
           'lensesIncluded', 'lensPlan', 'status', 'cancelReason', 'cancelledBy',
           'expectedFulfillment', 'statusNote', 'statusUpdatedAt', 'createdAt',
           'updatedAt'
@@ -508,6 +823,14 @@ service cloud.firestore {
         && request.resource.data.imageUrl is string
         && request.resource.data.items is list
         && request.resource.data.items.size() == 1
+        && request.resource.data.items[0].keys().hasAll([
+          'productId', 'frameCode', 'name', 'imageUrl',
+          'quantity', 'unitPriceInr', 'totalInr', 'lensPlan'
+        ])
+        && request.resource.data.items[0].keys().hasOnly([
+          'productId', 'frameCode', 'name', 'imageUrl',
+          'quantity', 'unitPriceInr', 'totalInr', 'lensPlan'
+        ])
         && request.resource.data.items[0].productId == request.resource.data.productId
         && request.resource.data.items[0].frameCode == request.resource.data.frameCode
         && request.resource.data.items[0].name == request.resource.data.productName
@@ -518,9 +841,10 @@ service cloud.firestore {
         && request.resource.data.items[0].lensPlan == 'FRAME_ONLY'
         && request.resource.data.frameOnlyPriceInr is number
         && request.resource.data.frameOnlyPriceInr >= 450
-        && orderMatchesPublishedFramePrice()
+        && (orderMatchesPublishedFramePrice() || orderMatchesLocalPreviewFrame())
         && request.resource.data.quantity is int
         && request.resource.data.quantity >= 1
+        && request.resource.data.quantity <= 5
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount
           == request.resource.data.frameOnlyPriceInr * request.resource.data.quantity
@@ -542,8 +866,11 @@ service cloud.firestore {
             && request.resource.data.deliveryMethod == 'LOCAL_HOME_DELIVERY'
             && request.resource.data.deliveryAddress is string
             && request.resource.data.deliveryAddress.size() >= 10
+            && request.resource.data.deliveryAddress.size() <= 500
             && request.resource.data.landmark is string
             && request.resource.data.landmark.size() >= 2
+            && request.resource.data.landmark.size() <= 120
+            && !('pickupHours' in request.resource.data)
             && request.resource.data.paymentMethod == 'COD'
           )
           || (
@@ -553,6 +880,9 @@ service cloud.firestore {
             && request.resource.data.deliveryMethod == 'SHOWROOM_COLLECTION'
             && !('deliveryAddress' in request.resource.data)
             && !('landmark' in request.resource.data)
+            && request.resource.data.pickupHours is string
+            && request.resource.data.pickupHours.size() >= 3
+            && request.resource.data.pickupHours.size() <= 120
             && request.resource.data.paymentMethod == 'PAY_AT_SHOWROOM'
           )
         );

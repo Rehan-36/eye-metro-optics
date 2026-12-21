@@ -50,20 +50,12 @@ export const PREVIEW_CATEGORIES: CategoryTile[] = [
     imageUrl: '/images/frame-wayfarer-black.jpg',
   },
   {
-    id: 'cat-new',
-    name: 'New Arrivals',
-    slug: 'new-arrivals',
-    tagline: 'Recently added to the collection',
-    filterQuery: 'collection=new-arrivals',
-    imageUrl: '/images/frame-sun-amber-round.jpg',
-  },
-  {
-    id: 'cat-bestsellers',
-    name: 'Best Sellers',
-    slug: 'best-sellers',
-    tagline: 'Frames marked as best sellers',
-    filterQuery: 'collection=best-sellers',
-    imageUrl: '/images/frame-sun-champagne-round.jpg',
+    id: 'cat-contact-lenses',
+    name: 'Contact Lenses',
+    slug: 'contact-lenses',
+    tagline: 'Daily, monthly, and specialty lens options',
+    route: '/prescription-lenses?view=contact',
+    imageUrl: '/images/hero-eyewear.jpg',
   },
 ];
 

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" fill="none">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="640" y2="480" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F8F3EB"/>
+      <stop offset="1" stop-color="#E9DCCB"/>
+    </linearGradient>
+    <linearGradient id="bottle" x1="170" y1="177" x2="315" y2="365" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF" stop-opacity=".92"/>
+      <stop offset=".55" stop-color="#E1ECE9" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#BDD2CE" stop-opacity=".88"/>
+    </linearGradient>
+    <linearGradient id="case" x1="343" y1="280" x2="567" y2="378" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF"/>
+      <stop offset="1" stop-color="#E8DED0"/>
+    </linearGradient>
+    <filter id="shadow" x="104" y="319" width="477" height="90" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="13"/>
+    </filter>
+  </defs>
+  <path fill="url(#background)" d="M0 0h640v480H0z"/>
+  <ellipse cx="343" cy="368" fill="#6C5544" fill-opacity=".2" filter="url(#shadow)" rx="216" ry="25"/>
+  <path d="M201 135h81l14 46v150c0 18-14 32-32 32h-45c-18 0-32-14-32-32V181l14-46Z" fill="url(#bottle)" stroke="#78969A" stroke-opacity=".72" stroke-width="4"/>
+  <path d="M214 111h55v25h-55z" fill="#D8CBB7" stroke="#9D886E" stroke-width="3"/>
+  <path d="M220 78h44v34h-44z" fill="#806B55"/>
+  <path d="M226 79v33m10-33v33m10-33v33m10-33v33" stroke="#BDAA91" stroke-width="3"/>
+  <path d="M192 204h99v116c0 16-13 29-29 29h-41c-16 0-29-13-29-29V204Z" fill="#F6F2E9" fill-opacity=".86"/>
+  <path d="M209 238h65" stroke="#A58B68" stroke-linecap="round" stroke-width="4"/>
+  <path d="M212 254h59" stroke="#D3C5AE" stroke-linecap="round" stroke-width="3"/>
+  <text x="241" y="283" fill="#5D4635" font-family="Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.5" text-anchor="middle">LENS CARE</text>
+  <path d="M370 303c0-15 12-27 27-27h121c15 0 27 12 27 27v45c0 17-14 31-31 31H401c-17 0-31-14-31-31v-45Z" fill="url(#case)" stroke="#9C8A75" stroke-width="4"/>
+  <ellipse cx="430" cy="326" fill="#DDE8E4" stroke="#78969A" stroke-width="3" rx="39" ry="18"/>
+  <ellipse cx="486" cy="326" fill="#DDE8E4" stroke="#78969A" stroke-width="3" rx="39" ry="18"/>
+  <ellipse cx="430" cy="325" fill="#FFF" fill-opacity=".74" stroke="#B9CBC7" stroke-width="2" rx="25" ry="10"/>
+  <ellipse cx="486" cy="325" fill="#FFF" fill-opacity=".74" stroke="#B9CBC7" stroke-width="2" rx="25" ry="10"/>
+  <path d="M383 290c11-18 27-28 47-31m30 31c11-18 27-28 47-31" stroke="#FFF" stroke-linecap="round" stroke-opacity=".86" stroke-width="7"/>
+</svg>

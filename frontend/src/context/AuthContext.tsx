@@ -10,14 +10,10 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  collection,
   doc,
   getDoc,
-  getDocs,
-  query,
   serverTimestamp,
   writeBatch,
-  where,
 } from 'firebase/firestore';
 import { useStorefront } from '@/context/StorefrontContext';
 import { ADMIN_EMAIL, ADMIN_UID, isConfiguredAdminIdentity } from '@/lib/adminIdentity';
@@ -49,8 +45,9 @@ function normalizedUserRole(
   uid: string,
   email: string | null | undefined,
 ): UserProfile['role'] | null {
-  if (value === 'customer' || value === 'CUSTOMER') return 'CUSTOMER';
-  if ((value === 'admin' || value === 'ADMIN') && isConfiguredAdminIdentity(uid, email)) return 'ADMIN';
+  const role = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (role === 'customer') return 'CUSTOMER';
+  if (role === 'admin' && isConfiguredAdminIdentity(uid, email)) return 'ADMIN';
   return null;
 }
 
@@ -70,18 +67,6 @@ async function findEmailByPhone(phone: string): Promise<string | null> {
   if (mapping.exists()) {
     const email = mapping.get('email');
     if (typeof email === 'string' && isRealEmail(email)) return email.toLowerCase();
-  }
-
-  try {
-    for (const storedPhone of [phone, `+91${phone}`]) {
-      const matches = await getDocs(query(collection(db, 'users'), where('phone', '==', storedPhone)));
-      if (matches.size === 1) {
-        const email = matches.docs[0].get('email');
-        if (typeof email === 'string' && isRealEmail(email)) return email.toLowerCase();
-      }
-    }
-  } catch (error) {
-    console.warn('Public phone profile fallback could not be queried', loginErrorMessage(error));
   }
   return null;
 }
@@ -555,6 +540,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return 'Your account has been created. Log in with your phone number and password.';
         } catch (registrationError) {
           console.error('Customer registration failed', registrationError);
+          let message = loginErrorMessage(registrationError);
+          const errorCode = typeof registrationError === 'object'
+            && registrationError !== null
+            && 'code' in registrationError
+            ? String(registrationError.code)
+            : '';
+          if (errorCode === 'permission-denied' || errorCode.endsWith('/permission-denied')) {
+            try {
+              if ((await getDoc(doc(db, 'phoneLookup', phone))).exists()) {
+                message = 'This phone number is already registered. Please log in instead.';
+              }
+            } catch (lookupError) {
+              console.error('Could not verify whether a phone number is already registered', lookupError);
+            }
+          }
           if (auth.currentUser) {
             try {
               await deleteUser(auth.currentUser);
@@ -563,7 +563,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               await signOut(auth).catch(() => undefined);
             }
           }
-          const message = loginErrorMessage(registrationError);
           setError(message);
           throw new Error(message);
         } finally {

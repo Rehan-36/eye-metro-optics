@@ -5,6 +5,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   onSnapshot,
   serverTimestamp,
@@ -55,7 +56,7 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { auth, db, firebaseApp, isFirebaseConfigured } from '@/lib/firebase';
 import { MediaUploadField } from '@/components/admin/MediaUploadField';
-import { VirtualTryOnManagement } from '@/components/admin/VirtualTryOnManagement';
+import { ContactLensAdminSection } from '@/components/admin/ContactLensAdminSection';
 import { BulkFrameAddModal, type BulkFramePublishInput } from '@/components/admin/BulkFrameAddModal';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 import { formatInr } from '@/lib/utils';
@@ -66,9 +67,23 @@ import {
 } from '@/lib/community-camps';
 import { resolvePublicImageUrl } from '@/data/doctors';
 import { normalizePhone } from '@/lib/auth';
+import { isContactLensCatalogItem } from '@/lib/contact-lenses';
+import { isRecentFrameArrival } from '@/lib/frames';
+import {
+  DEFAULT_FRAME_COLLECTIONS,
+  FRAME_AUDIENCE_OPTIONS,
+  FRAME_CATEGORY_OPTIONS,
+  FRAME_COLLECTION_OPTIONS,
+  FRAME_TYPE_CATEGORY_OPTIONS,
+  hasFrameCollectionMetadata,
+  readFrameCollectionFlag,
+  type FrameCollectionFlags,
+  type FrameCollectionKey,
+} from '@/lib/frame-catalog';
 import { AdminDataManagerPage } from '@/pages/admin/AdminDataManagerPage';
+import type { AudienceGender, EyewearType, FrameSize, StockStatus } from '@/types/eyewear';
 
-type AdminSection = 'overview' | 'visits' | 'appointments' | 'orders' | 'frames' | 'virtualTryOn' | 'videos' | 'doctors' | 'offers' | 'enquiries' | 'settings' | 'customers' | 'camps' | 'reviews';
+type AdminSection = 'overview' | 'visits' | 'appointments' | 'orders' | 'frames' | 'videos' | 'doctors' | 'offers' | 'enquiries' | 'settings' | 'customers' | 'camps' | 'reviews';
 type DateFilter = 'all' | 'today' | '7days' | '30days';
 type OrderFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'READY_OR_OUT' | 'DELIVERED' | 'CANCELLED';
 
@@ -90,13 +105,13 @@ interface FrameDraft {
   categories: string[];
   supportsPrescription: boolean;
   categoryName: string;
-  audience: string;
-  eyewearType: string;
+  audience: AudienceGender;
+  eyewearType: EyewearType;
   frameShape: string;
   frameMaterial: string;
   frameColour: string;
   frameOnlyPriceInr: string;
-  frameSize: string;
+  frameSize: FrameSize;
   imageUrl: string;
   imageStoragePath: string;
   sideImageUrl: string;
@@ -104,7 +119,7 @@ interface FrameDraft {
   lifestyleImageUrl: string;
   lifestyleImageStoragePath: string;
   description: string;
-  stockStatus: string;
+  stockStatus: StockStatus;
   published: boolean;
   isFeatured: boolean;
   isVirtualTryOnEnabled: boolean;
@@ -122,6 +137,41 @@ interface FrameDraft {
 }
 
 type FrameDraftField = Exclude<keyof FrameDraft, 'categories' | 'supportsPrescription'>;
+
+interface FrameCatalogDocumentInput {
+  frameCode: string;
+  name: string;
+  brand: string | null;
+  categories: string[];
+  audience: AudienceGender;
+  supportsPrescription: boolean;
+  frameShape: string;
+  frameMaterial: string;
+  frameColour: string;
+  frameOnlyPriceInr: number;
+  frameSize: FrameSize;
+  stockStatus: StockStatus;
+  published: boolean;
+  isFeatured: boolean;
+  isVirtualTryOnEnabled: boolean;
+  collectionFlags: FrameCollectionFlags;
+  popularityScore: number;
+  colourVariants: string[];
+  imageUrl: string;
+  imageStoragePath: string;
+  sideImageUrl: string;
+  sideImageStoragePath: string;
+  lifestyleImageUrl: string;
+  lifestyleImageStoragePath: string;
+  description: string;
+  dimensions: {
+    lensWidthMm: number;
+    bridgeMm: number;
+    templeLengthMm: number;
+    frameWidthMm: number;
+  };
+  createdAt?: unknown;
+}
 
 interface VideoDraft {
   title: string;
@@ -175,38 +225,12 @@ const SITE_SETTINGS_COLLECTIONS = ['siteSettings'] as const;
 const SHOWROOM_SETTINGS_COLLECTIONS = ['showroomSettings'] as const;
 const REVIEW_COLLECTIONS = ['reviews'] as const;
 
-const FRAME_CATEGORY_OPTIONS = [
-  'Men',
-  'Women',
-  'Kids',
-  'Eyeglasses',
-  'Sunglasses',
-  'Prescription Frames',
-  'Fashion Frames',
-  'Premium Frames',
-] as const;
-
-const FRAME_COLLECTION_OPTIONS = [
-  { key: 'isNewArrival', label: 'New Arrivals', tag: 'New Arrivals' },
-  { key: 'isTrending', label: 'Trending Frames', tag: 'Trending Frames' },
-  { key: 'isBestSeller', label: 'Best Sellers', tag: 'Best Sellers' },
-  { key: 'isPremium', label: 'Premium Collection', tag: 'Premium Collection' },
-  { key: 'isRecommended', label: 'Recommended Frames', tag: 'Recommended Frames' },
-  { key: 'isSeasonal', label: 'Seasonal Collections', tag: 'Seasonal Collections' },
-  { key: 'hasOffer', label: 'Special Offers', tag: 'Special Offers' },
-] as const satisfies ReadonlyArray<{
-  key: 'isNewArrival' | 'isTrending' | 'isBestSeller' | 'isPremium' | 'isRecommended' | 'isSeasonal' | 'hasOffer';
-  label: string;
-  tag: string;
-}>;
-
 const SECTIONS: Array<{ key: AdminSection; label: string; icon: typeof Activity }> = [
   { key: 'overview', label: 'Overview', icon: Activity },
   { key: 'visits', label: 'Showroom visits', icon: CalendarDays },
   { key: 'appointments', label: 'Eye checkups', icon: Eye },
-  { key: 'orders', label: 'Frame orders', icon: ShoppingBag },
+  { key: 'orders', label: 'Orders', icon: ShoppingBag },
   { key: 'frames', label: 'Eyewear catalog', icon: Glasses },
-  { key: 'virtualTryOn', label: 'Virtual Try-On', icon: Glasses },
   { key: 'videos', label: 'Videos & shorts', icon: Film },
   { key: 'doctors', label: 'Doctors', icon: ShieldCheck },
   { key: 'offers', label: 'Offers & Benefits', icon: CircleDollarSign },
@@ -227,7 +251,6 @@ const ORDER_FILTERS: Array<{ value: OrderFilter; label: string }> = [
 ];
 
 const VISIT_STATUSES = [
-  { value: 'REQUESTED', label: 'Requested' },
   { value: 'NEW_REQUEST', label: 'Pending' },
   { value: 'CONFIRMED', label: 'Confirmed' },
   { value: 'COMPLETED', label: 'Completed' },
@@ -259,13 +282,7 @@ const EMPTY_FRAME: FrameDraft = {
   published: true,
   isFeatured: false,
   isVirtualTryOnEnabled: true,
-  isNewArrival: true,
-  isTrending: false,
-  isBestSeller: false,
-  isPremium: false,
-  isRecommended: true,
-  isSeasonal: false,
-  hasOffer: false,
+  ...DEFAULT_FRAME_COLLECTIONS,
   lensWidthMm: '52',
   bridgeMm: '18',
   templeLengthMm: '145',
@@ -292,7 +309,7 @@ const EMPTY_CAMP: CampDraft = {
 const EMPTY_SITE_SETTINGS: SiteSettingsDraft = {
   announcementText: '',
   heroHeadline: 'Modern Eyewear, Thoughtful Optics & In-Store Precision.',
-  heroDescription: 'Discover handcrafted eyeglasses and sunglasses online, preview frames with Virtual Try-On, and visit our Govandi showroom.',
+  heroDescription: 'Discover handcrafted eyeglasses and sunglasses online, and visit our Govandi showroom.',
   heroImageUrl: '/images/hero-eyewear.jpg',
   heroImageStoragePath: '',
   showroomName: 'Eye Metro Optics',
@@ -514,6 +531,7 @@ function visitTime(record: AdminRecord): string {
 }
 
 function lensPlanLabel(record: AdminRecord): string {
+  if (record.orderType === 'CONTACT_LENS') return 'Contact lenses';
   return record.lensesIncluded === true || record.lensPlan === 'FRAME_WITH_POWER_LENSES'
     ? 'Frame + power lenses requested · lens quote pending'
     : 'Frame only';
@@ -542,6 +560,19 @@ function statusTone(value: unknown): string {
   if (['CANCELLED', 'DISABLED', 'UNAVAILABLE'].includes(status)) return 'bg-rose-50 text-rose-700 ring-rose-700/10';
   if (['PROCESSING', 'OUT_FOR_DELIVERY'].includes(status)) return 'bg-sky-50 text-sky-800 ring-sky-700/10';
   return 'bg-amber-50 text-amber-800 ring-amber-700/10';
+}
+
+function visitStatusValue(value: unknown): string {
+  const status = normalizeStatus(value);
+  if (status === 'CONFIRMED') return 'CONFIRMED';
+  if (status === 'COMPLETED' || status === 'DELIVERED') return 'COMPLETED';
+  if (status === 'CANCELLED' || status === 'CANCELED') return 'CANCELLED';
+  return 'NEW_REQUEST';
+}
+
+function visitStatusLabel(value: unknown): string {
+  const status = visitStatusValue(value);
+  return VISIT_STATUSES.find((option) => option.value === status)?.label ?? 'Pending';
 }
 
 function dateFilterMatches(record: AdminRecord, filter: DateFilter): boolean {
@@ -619,35 +650,6 @@ function normalizedCollectionName(value: unknown): string {
   return text(value).toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-function collectionTags(record: AdminRecord): string[] {
-  return ['collections', 'collectionTags', 'badges', 'tags'].flatMap((key) => {
-    const values = record[key];
-    if (typeof values === 'string') return [values];
-    if (!Array.isArray(values)) return [];
-    return values.map((value) => {
-      if (typeof value === 'string') return value;
-      if (!value || typeof value !== 'object') return '';
-      const item = value as Record<string, unknown>;
-      return text(item.tag ?? item.label ?? item.name);
-    }).filter(Boolean);
-  });
-}
-
-function hasCollectionTag(record: AdminRecord, tag: string): boolean {
-  const aliases: Record<string, string[]> = {
-    newarrivals: ['newarrivals', 'newarrival'],
-    trendingframes: ['trendingframes', 'trending'],
-    bestsellers: ['bestsellers', 'bestseller'],
-    premiumcollection: ['premiumcollection', 'premium'],
-    recommendedframes: ['recommendedframes', 'recommended'],
-    seasonalcollections: ['seasonalcollections', 'seasonalcollection', 'seasonal'],
-    specialoffers: ['specialoffers', 'specialoffer', 'offers', 'offer'],
-  };
-  const expected = normalizedCollectionName(tag);
-  const names = aliases[expected] ?? [expected];
-  return collectionTags(record).some((value) => names.includes(normalizedCollectionName(value)));
-}
-
 function canonicalFrameCategory(value: unknown): string | null {
   const normalized = normalizedCollectionName(value);
   const categories: Record<string, string> = {
@@ -681,13 +683,22 @@ function primaryFrameCategory(categories: string[]): string {
     ?? 'Eyeglasses';
 }
 
-function audienceForCategories(categories: string[]): string {
+function audienceForCategories(categories: string[]): AudienceGender {
   const selected = categories.filter((category) => ['Men', 'Women', 'Kids'].includes(category));
   if (selected.length !== 1) return 'UNISEX';
-  return selected[0].toUpperCase();
+  return normalizeFrameAudience(selected[0]) ?? 'UNISEX';
 }
 
-function eyewearTypeForCategories(categories: string[]): string {
+function normalizeFrameAudience(value: unknown): AudienceGender | null {
+  const normalized = text(value).trim().toUpperCase().replace(/[^A-Z]/g, '');
+  if (normalized.startsWith('MEN') || normalized === 'MALE') return 'MEN';
+  if (normalized.startsWith('WOMEN') || normalized.startsWith('WOMAN') || normalized === 'FEMALE') return 'WOMEN';
+  if (normalized.startsWith('KID') || normalized.startsWith('CHILD') || normalized.startsWith('JUNIOR')) return 'KIDS';
+  if (normalized.startsWith('UNISEX') || normalized === 'ALL') return 'UNISEX';
+  return null;
+}
+
+function eyewearTypeForCategories(categories: string[]): EyewearType {
   if (categories.includes('Sunglasses')) return 'SUNGLASSES';
   if (categories.includes('Prescription Frames')) return 'PRESCRIPTION_FRAMES';
   if (categories.includes('Fashion Frames')) return 'FASHION_FRAMES';
@@ -702,6 +713,125 @@ function eyewearTypesForCategories(categories: string[], supportsPrescription: b
   if (categories.includes('Fashion Frames')) types.add('FASHION_FRAMES');
   if (types.size === 0) types.add('EYEGLASSES');
   return [...types];
+}
+
+function uniqueFrameCode(preferredCode: string, name: string, usedCodes: Set<string>): string {
+  const generatedCode = `EMO-${name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18)}`;
+  const baseCode = (preferredCode.trim() || generatedCode)
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 32) || 'EMO-FRAME';
+  let frameCode = baseCode;
+  let suffix = 2;
+  while (usedCodes.has(frameCode)) {
+    const suffixText = `-${suffix}`;
+    frameCode = `${baseCode.slice(0, 32 - suffixText.length)}${suffixText}`;
+    suffix += 1;
+  }
+  usedCodes.add(frameCode);
+  return frameCode;
+}
+
+function buildFrameCatalogDocument(input: FrameCatalogDocumentInput): DocumentData {
+  const audience = normalizeFrameAudience(input.audience) ?? 'UNISEX';
+  const audienceCategory = FRAME_AUDIENCE_OPTIONS.find((option) => option.value === audience)?.category;
+  const audienceCategories = new Set(
+    FRAME_AUDIENCE_OPTIONS.flatMap((option) => option.category ? [option.category] : []),
+  );
+  const typeCategories = frameCategorySelection(input.categories)
+    .filter((category) => !audienceCategories.has(category));
+  if (input.supportsPrescription && !typeCategories.includes('Prescription Frames')) {
+    typeCategories.push('Prescription Frames');
+  }
+  if (typeCategories.length === 0) typeCategories.push('Eyeglasses');
+  const categories = frameCategorySelection([
+    ...typeCategories,
+    ...(audienceCategory ? [audienceCategory] : []),
+  ]);
+  const supportsPrescription = input.supportsPrescription || categories.includes('Prescription Frames');
+  const primaryCategory = primaryFrameCategory(categories);
+  const eyewearType = eyewearTypeForCategories(categories);
+  const eyewearTypes = eyewearTypesForCategories(categories, supportsPrescription);
+  const name = input.name.trim();
+  const slug = `${input.frameCode.toLowerCase()}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+  const imageUrl = input.imageUrl.trim();
+  const sideImageUrl = input.sideImageUrl.trim();
+  const lifestyleImageUrl = input.lifestyleImageUrl.trim();
+
+  return {
+    frameCode: input.frameCode,
+    name,
+    title: name,
+    slug,
+    brand: input.brand,
+    primaryCategory,
+    categoryName: primaryCategory,
+    category: primaryCategory,
+    categories,
+    categorySlug: primaryCategory.toLowerCase().replace(/\s+/g, '-'),
+    audience,
+    eyewearType,
+    eyewearTypes,
+    supportsPrescription,
+    frameShape: input.frameShape,
+    shape: input.frameShape,
+    frameMaterial: input.frameMaterial,
+    material: input.frameMaterial,
+    frameColour: input.frameColour,
+    color: input.frameColour,
+    frameOnlyPriceInr: input.frameOnlyPriceInr,
+    priceInr: input.frameOnlyPriceInr,
+    frameSize: input.frameSize,
+    stockStatus: input.stockStatus,
+    published: input.published,
+    ...input.collectionFlags,
+    isPremium: input.collectionFlags.isPremium || categories.includes('Premium Frames'),
+    isFeatured: input.isFeatured,
+    isVirtualTryOnEnabled: input.isVirtualTryOnEnabled,
+    popularityScore: input.popularityScore,
+    lensesIncluded: false,
+    lensStartingPriceNote: null,
+    colourVariants: input.colourVariants,
+    imageUrl,
+    imageStoragePath: input.imageStoragePath,
+    sideImageUrl,
+    sideImageStoragePath: input.sideImageStoragePath,
+    lifestyleImageUrl,
+    lifestyleImageStoragePath: input.lifestyleImageStoragePath,
+    description: input.description,
+    images: [
+      {
+        id: `${slug}-front`,
+        imageUrl,
+        storagePath: input.imageStoragePath,
+        angleLabel: 'Front',
+        isPrimary: true,
+      },
+      ...(sideImageUrl ? [{
+        id: `${slug}-side`,
+        imageUrl: sideImageUrl,
+        storagePath: input.sideImageStoragePath,
+        angleLabel: 'Side / Angle',
+        isPrimary: false,
+      }] : []),
+      ...(lifestyleImageUrl ? [{
+        id: `${slug}-lifestyle`,
+        imageUrl: lifestyleImageUrl,
+        storagePath: input.lifestyleImageStoragePath,
+        angleLabel: 'Lifestyle / Model',
+        isPrimary: false,
+      }] : []),
+    ],
+    frameImages: [
+      imageUrl,
+      ...(sideImageUrl ? [sideImageUrl] : []),
+      ...(lifestyleImageUrl ? [lifestyleImageUrl] : []),
+    ],
+    dimensions: input.dimensions,
+    createdAt: input.createdAt ?? serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
 }
 
 function mapFrameDraft(record: AdminRecord): FrameDraft {
@@ -730,7 +860,7 @@ function mapFrameDraft(record: AdminRecord): FrameDraft {
   const normalizedCategories = categories.length ? categories : ['Eyeglasses'];
   const savedFrameSize = text(record.frameSize).trim().toUpperCase();
   const savedFrameWidth = Number(dimensions.frameWidthMm ?? 138);
-  const frameSize = savedFrameSize === 'SMALL'
+  const frameSize: FrameSize = savedFrameSize === 'SMALL'
     || savedFrameSize === 'MEDIUM'
     || savedFrameSize === 'LARGE'
     ? savedFrameSize
@@ -744,15 +874,16 @@ function mapFrameDraft(record: AdminRecord): FrameDraft {
     normalizedCategories.push('Prescription Frames');
   }
   const categoryName = primaryFrameCategory(normalizedCategories);
-  const hasSavedCollectionMetadata = collectionTags(record).length > 0
-    || FRAME_COLLECTION_OPTIONS.some(({ key }) => typeof record[key] === 'boolean');
+  const hasSavedCollectionMetadata = hasFrameCollectionMetadata(record);
   const savedFlag = (
-    key: (typeof FRAME_COLLECTION_OPTIONS)[number]['key'],
-    tag: string,
+    key: FrameCollectionKey,
     defaultValue = false,
-  ) => (
-    record[key] === true || hasCollectionTag(record, tag) || (!hasSavedCollectionMetadata && defaultValue)
-  );
+    useDefaultWithMetadata = false,
+  ) => {
+    const savedValue = readFrameCollectionFlag(record, key);
+    if (savedValue !== null) return savedValue;
+    return (useDefaultWithMetadata || !hasSavedCollectionMetadata) && defaultValue;
+  };
   const primaryFrameImage = frameImages.find((image) =>
     typeof image === 'object' && image !== null && (image as Record<string, unknown>).isPrimary === true,
   ) as Record<string, unknown> | undefined;
@@ -764,7 +895,9 @@ function mapFrameDraft(record: AdminRecord): FrameDraft {
     categories: normalizedCategories,
     supportsPrescription,
     categoryName,
-    audience: audienceForCategories(normalizedCategories),
+    audience: normalizeFrameAudience(record.audience)
+      ?? normalizeFrameAudience(record.gender)
+      ?? audienceForCategories(normalizedCategories),
     eyewearType: eyewearTypeForCategories(normalizedCategories),
     frameShape: text(record.frameShape ?? record.shape),
     frameMaterial: text(record.frameMaterial ?? record.material),
@@ -789,18 +922,21 @@ function mapFrameDraft(record: AdminRecord): FrameDraft {
     )?.imageUrl),
     lifestyleImageStoragePath: text(record.lifestyleImageStoragePath),
     description: text(record.description),
-    stockStatus: text(record.stockStatus) || 'AVAILABLE',
+    stockStatus: record.stockStatus === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'AVAILABLE',
     published: record.published !== false,
     isFeatured: record.isFeatured === true,
     isVirtualTryOnEnabled: record.isVirtualTryOnEnabled !== false,
-    isNewArrival: savedFlag('isNewArrival', 'New Arrivals', true),
-    isTrending: savedFlag('isTrending', 'Trending Frames'),
-    isBestSeller: savedFlag('isBestSeller', 'Best Sellers'),
-    isPremium: record.isPremium === true
-      || hasCollectionTag(record, 'Premium Collection'),
-    isRecommended: savedFlag('isRecommended', 'Recommended Frames', true),
-    isSeasonal: savedFlag('isSeasonal', 'Seasonal Collections'),
-    hasOffer: savedFlag('hasOffer', 'Special Offers'),
+    isNewArrival: savedFlag(
+      'isNewArrival',
+      isRecentFrameArrival(record.createdAt ?? record.created_at ?? record.createdOn),
+      true,
+    ),
+    isTrending: savedFlag('isTrending'),
+    isBestSeller: savedFlag('isBestSeller'),
+    isPremium: savedFlag('isPremium') || normalizedCategories.includes('Premium Frames'),
+    isRecommended: savedFlag('isRecommended', true),
+    isSeasonal: savedFlag('isSeasonal'),
+    hasOffer: savedFlag('hasOffer'),
     lensWidthMm: text(dimensions.lensWidthMm ?? 52),
     bridgeMm: text(dimensions.bridgeMm ?? 18),
     templeLengthMm: text(dimensions.templeLengthMm ?? 145),
@@ -823,6 +959,14 @@ function StatusPill({ value }: { value: unknown }) {
   return (
     <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${statusTone(value)}`}>
       {statusTitle(value)}
+    </span>
+  );
+}
+
+function VisitStatusPill({ value }: { value: unknown }) {
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${statusTone(value)}`}>
+      {visitStatusLabel(value)}
     </span>
   );
 }
@@ -920,9 +1064,12 @@ export function AdminDashboardPage() {
   const [orderCancelError, setOrderCancelError] = useState('');
   const [frameEditorOpen, setFrameEditorOpen] = useState(false);
   const [bulkFrameEditorOpen, setBulkFrameEditorOpen] = useState(false);
+  const [returnToFrameEditorAfterBulk, setReturnToFrameEditorAfterBulk] = useState(false);
   const [editingFrame, setEditingFrame] = useState<AdminRecord | null>(null);
   const [frameDraft, setFrameDraft] = useState<FrameDraft>(EMPTY_FRAME);
   const [savingFrame, setSavingFrame] = useState(false);
+  const [frameImageUploads, setFrameImageUploads] = useState<Set<'main' | 'side' | 'lifestyle'>>(() => new Set());
+  const [mainFrameImageValid, setMainFrameImageValid] = useState(false);
   const [keepFrameModalOpen, setKeepFrameModalOpen] = useState(false);
   const [printOrder, setPrintOrder] = useState<AdminRecord | null>(null);
   const [videoEditorOpen, setVideoEditorOpen] = useState(false);
@@ -948,6 +1095,17 @@ export function AdminDashboardPage() {
   const passwordResetRequests = useLiveRecords(RESET_REQUEST_COLLECTIONS, isAuthorizedAdmin, recordsRetryToken);
   const camps = useLiveRecords(CAMP_COLLECTIONS, isAuthorizedAdmin, recordsRetryToken);
   const reviews = useLiveRecords(REVIEW_COLLECTIONS, isAuthorizedAdmin, recordsRetryToken);
+  const updateFrameImageUploadStatus = (
+    slot: 'main' | 'side' | 'lifestyle',
+    status: 'processing' | 'complete' | 'failed',
+  ) => {
+    setFrameImageUploads((current) => {
+      const next = new Set(current);
+      if (status === 'processing') next.add(slot);
+      else next.delete(slot);
+      return next;
+    });
+  };
   const siteSettings = useLiveRecords(SITE_SETTINGS_COLLECTIONS, isAuthorizedAdmin, recordsRetryToken);
   const showroomSettings = useLiveRecords(SHOWROOM_SETTINGS_COLLECTIONS, isAuthorizedAdmin, recordsRetryToken);
 
@@ -975,7 +1133,7 @@ export function AdminDashboardPage() {
 
   const allFrameRecords = useMemo(() => {
     const byCode = new Map<string, AdminRecord>();
-    for (const record of frames.records) {
+    for (const record of frames.records.filter((item) => !isContactLensCatalogItem(item))) {
       const code = text(record.frameCode) || record.id;
       if (record._collection === 'products' || !byCode.has(code)) byCode.set(code, record);
     }
@@ -1279,6 +1437,8 @@ export function AdminDashboardPage() {
   const openNewFrame = () => {
     setEditingFrame(null);
     setFrameDraft(EMPTY_FRAME);
+    setFrameImageUploads(new Set());
+    setMainFrameImageValid(false);
     setKeepFrameModalOpen(false);
     setFrameEditorOpen(true);
   };
@@ -1286,6 +1446,8 @@ export function AdminDashboardPage() {
   const openFrameEditor = (record: AdminRecord) => {
     setEditingFrame(record);
     setFrameDraft(mapFrameDraft(record));
+    setFrameImageUploads(new Set());
+    setMainFrameImageValid(false);
     setFrameEditorOpen(true);
   };
 
@@ -1304,6 +1466,8 @@ export function AdminDashboardPage() {
       lifestyleImageStoragePath: '',
       published: true,
     });
+    setFrameImageUploads(new Set());
+    setMainFrameImageValid(false);
     setKeepFrameModalOpen(true);
     setActionError('');
     setFrameEditorOpen(true);
@@ -1330,9 +1494,29 @@ export function AdminDashboardPage() {
         ...current,
         categories: safeSelection,
         categoryName: primaryFrameCategory(safeSelection),
-        audience: audienceForCategories(safeSelection),
+        audience: current.audience,
         eyewearType: eyewearTypeForCategories(safeSelection),
         supportsPrescription: safeSelection.includes('Prescription Frames'),
+      };
+    });
+  };
+
+  const updateFrameAudience = (audience: AudienceGender) => {
+    setFrameDraft((current) => {
+      const audienceCategories = new Set(
+        FRAME_AUDIENCE_OPTIONS.flatMap(({ category }) => category ? [category] : []),
+      );
+      const categories = new Set(current.categories.filter((category) => !audienceCategories.has(category)));
+      const selectedCategory = FRAME_AUDIENCE_OPTIONS.find((option) => option.value === audience)?.category;
+      if (selectedCategory) categories.add(selectedCategory);
+      const selection = frameCategorySelection([...categories]);
+      const safeSelection = selection.length ? selection : ['Eyeglasses'];
+      return {
+        ...current,
+        categories: safeSelection,
+        categoryName: primaryFrameCategory(safeSelection),
+        audience,
+        eyewearType: eyewearTypeForCategories(safeSelection),
       };
     });
   };
@@ -1348,7 +1532,7 @@ export function AdminDashboardPage() {
         ...current,
         categories: safeSelection,
         categoryName: primaryFrameCategory(safeSelection),
-        audience: audienceForCategories(safeSelection),
+        audience: current.audience,
         eyewearType: eyewearTypeForCategories(safeSelection),
         supportsPrescription: supportsPrescription && safeSelection.includes('Prescription Frames'),
       };
@@ -1356,33 +1540,53 @@ export function AdminDashboardPage() {
   };
 
   const closeFrameEditor = () => {
+    setFrameImageUploads(new Set());
+    setMainFrameImageValid(false);
     setFrameEditorOpen(false);
+  };
+
+  const openBulkFrameEditor = (returnToFrameEditor = false) => {
+    setReturnToFrameEditorAfterBulk(returnToFrameEditor);
+    if (returnToFrameEditor) setFrameEditorOpen(false);
+    setBulkFrameEditorOpen(true);
+  };
+
+  const closeBulkFrameEditor = () => {
+    setBulkFrameEditorOpen(false);
+    if (returnToFrameEditorAfterBulk) setFrameEditorOpen(true);
+    setReturnToFrameEditorAfterBulk(false);
   };
 
   const publishBulkFrames = async (input: BulkFramePublishInput) => {
     const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME?.trim();
     const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET?.trim();
-    if (!cloudName || !uploadPreset) {
+    const configuredCloudName = cloudName ?? '';
+    const configuredUploadPreset = uploadPreset ?? '';
+    const fileIndexes = input.items.flatMap((item, index) => item.file ? [index] : []);
+    if (fileIndexes.length && (!cloudName || !uploadPreset)) {
       throw new Error('Cloudinary uploads are not configured. Contact the site administrator.');
     }
 
-    const uploadedImages: Array<{ url: string; storagePath: string }> = new Array(input.items.length);
+    const uploadedImages: Array<{ url: string; storagePath: string } | null> = input.items.map((item) => item.file
+      ? null
+      : { url: item.imageUrl.trim(), storagePath: '' });
     let nextImageIndex = 0;
     const uploadWorker = async () => {
-      while (nextImageIndex < input.items.length) {
-        const index = nextImageIndex;
+      while (nextImageIndex < fileIndexes.length) {
+        const index = fileIndexes[nextImageIndex];
         nextImageIndex += 1;
         const item = input.items[index];
+        if (!item.file) continue;
         const safeName = item.file.name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '') || 'frame-image';
         const publicId = `bulk-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}-${safeName.replace(/\.[^.]+$/, '')}`;
         const formData = new FormData();
         formData.append('file', item.file);
-        formData.append('upload_preset', uploadPreset);
+        formData.append('upload_preset', configuredUploadPreset);
         formData.append('folder', 'frames');
         formData.append('public_id', publicId);
         let response: Response;
         try {
-          response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+          response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(configuredCloudName)}/image/upload`, {
             method: 'POST',
             body: formData,
           });
@@ -1408,73 +1612,38 @@ export function AdminDashboardPage() {
       }
     };
 
-    await Promise.all(Array.from(
-      { length: Math.min(4, input.items.length) },
-      () => uploadWorker(),
-    ));
+    if (fileIndexes.length) {
+      await Promise.all(Array.from(
+        { length: Math.min(4, fileIndexes.length) },
+        () => uploadWorker(),
+      ));
+    }
 
     const usedCodes = new Set(allFrameRecords.map((record) => text(record.frameCode).trim().toUpperCase()).filter(Boolean));
     const batch = writeBatch(db);
-    const categories = frameCategorySelection(input.categories);
-    const supportsPrescription = categories.includes('Prescription Frames');
-    const primaryCategory = primaryFrameCategory(categories);
-    const audience = audienceForCategories(categories);
-    const eyewearType = eyewearTypeForCategories(categories);
-    const eyewearTypes = eyewearTypesForCategories(categories, supportsPrescription);
     input.items.forEach((item, index) => {
-      const baseCode = item.frameCode.toUpperCase().replace(/[^A-Z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 32)
-        || `EMO-FRAME-${Date.now()}-${index + 1}`;
-      let frameCode = baseCode;
-      let suffix = 2;
-      while (usedCodes.has(frameCode)) {
-        frameCode = `${baseCode.slice(0, 27)}-${suffix}`;
-        suffix += 1;
-      }
-      usedCodes.add(frameCode);
-      const name = item.name.trim();
-      const slug = `${frameCode.toLowerCase()}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+      const frameCode = uniqueFrameCode(item.frameCode, item.name, usedCodes);
       const image = uploadedImages[index];
-      const frameSize = audience === 'KIDS' ? 'SMALL' : 'MEDIUM';
-      const productRef = doc(collection(db, 'products'));
-      batch.set(productRef, {
+      if (!image) throw new Error(`The image for ${item.name} was not uploaded.`);
+      const frameSize: FrameSize = input.audience === 'KIDS' ? 'SMALL' : 'MEDIUM';
+      const documentData = buildFrameCatalogDocument({
         frameCode,
-        name,
-        title: name,
-        slug,
+        name: item.name,
         brand: null,
-        primaryCategory,
-        categoryName: primaryCategory,
-        category: primaryCategory,
-        categories,
-        categorySlug: primaryCategory.toLowerCase().replace(/\s+/g, '-'),
-        audience,
-        eyewearType,
-        eyewearTypes,
-        supportsPrescription,
+        categories: input.categories,
+        audience: input.audience,
+        supportsPrescription: input.categories.includes('Prescription Frames'),
         frameShape: '',
-        shape: '',
         frameMaterial: '',
-        material: '',
         frameColour: '',
-        color: '',
-        frameOnlyPriceInr: input.priceInr,
-        priceInr: input.priceInr,
+        frameOnlyPriceInr: item.frameOnlyPriceInr,
         frameSize,
-        stockStatus: 'AVAILABLE',
-        published: true,
-        collections: ['New Arrivals'],
-        isNewArrival: true,
-        isBestSeller: false,
-        isTrending: false,
+        stockStatus: input.stockStatus,
+        published: input.published,
         isFeatured: false,
         isVirtualTryOnEnabled: input.virtualTryOnEnabled,
-        isPremium: false,
-        isRecommended: true,
-        isSeasonal: false,
-        hasOffer: false,
+        collectionFlags: input.collectionFlags,
         popularityScore: 0,
-        lensesIncluded: false,
-        lensStartingPriceNote: null,
         colourVariants: [],
         imageUrl: image.url,
         imageStoragePath: image.storagePath,
@@ -1483,35 +1652,29 @@ export function AdminDashboardPage() {
         lifestyleImageUrl: '',
         lifestyleImageStoragePath: '',
         description: '',
-        images: [{
-          id: `${slug}-front`,
-          imageUrl: image.url,
-          storagePath: image.storagePath,
-          angleLabel: 'Front',
-          isPrimary: true,
-        }],
-        frameImages: [image.url],
         dimensions: {
           lensWidthMm: 52,
           bridgeMm: 18,
           templeLengthMm: 145,
           frameWidthMm: frameSize === 'SMALL' ? 128 : 138,
         },
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      const productRef = doc(collection(db, 'products'));
+      batch.set(productRef, documentData);
     });
     await batch.commit();
-    setBulkFrameEditorOpen(false);
-    setToast(`${input.items.length} frame${input.items.length === 1 ? '' : 's'} published to the catalog.`);
+    closeBulkFrameEditor();
+    setToast(input.published
+      ? `${input.items.length} frame${input.items.length === 1 ? '' : 's'} published to the catalog.`
+      : `${input.items.length} frame${input.items.length === 1 ? '' : 's'} saved as hidden catalog items.`);
   };
 
   const saveFrame = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
-    const configureVirtualTryOn = submitter instanceof HTMLButtonElement
-      && submitter.name === 'submitAction'
-      && submitter.value === 'configure-try-on';
+    if (frameImageUploads.size > 0) {
+      setActionError('Wait for all frame image uploads to finish before saving.');
+      return;
+    }
     const price = Number(frameDraft.frameOnlyPriceInr);
     if (!Number.isFinite(price) || price < 450) {
       setActionError('Frame-only price must be at least ₹450.');
@@ -1522,119 +1685,80 @@ export function AdminDashboardPage() {
       return;
     }
     if (!frameDraft.imageUrl.trim()) {
-      setActionError('Upload the main frame image or paste its image URL before saving.');
+      setActionError('Paste a valid main image URL or choose a photo before saving.');
+      return;
+    }
+    if (!mainFrameImageValid) {
+      setActionError('Wait for the main image preview to load, or correct the image URL, before saving.');
       return;
     }
 
     setSavingFrame(true);
     setActionError('');
-    const frameCode = frameDraft.frameCode.trim()
-      || `EMO-${frameDraft.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18)}`;
-    const slug = `${frameCode.toLowerCase()}-${frameDraft.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
-    const categories = frameCategorySelection(frameDraft.categories);
-    const supportsPrescription = frameDraft.supportsPrescription
-      || categories.includes('Prescription Frames');
-    if (supportsPrescription && !categories.includes('Prescription Frames')) {
-      categories.push('Prescription Frames');
-    }
-    if (categories.length === 0) categories.push('Eyeglasses');
-    const primaryCategory = primaryFrameCategory(categories);
-    const audience = audienceForCategories(categories);
-    const eyewearType = eyewearTypeForCategories(categories);
-    const eyewearTypes = eyewearTypesForCategories(categories, supportsPrescription);
-    const selectedCollections = FRAME_COLLECTION_OPTIONS
-      .filter(({ key }) => frameDraft[key])
-      .map(({ tag }) => tag);
-    const body: DocumentData = {
-      frameCode,
-      name: frameDraft.name.trim(),
-      title: frameDraft.name.trim(),
-      slug,
-      brand: frameDraft.brand.trim() || null,
-      primaryCategory,
-      categoryName: primaryCategory,
-      category: primaryCategory,
-      categories,
-      categorySlug: primaryCategory.toLowerCase().replace(/\s+/g, '-'),
-      audience,
-      eyewearType,
-      eyewearTypes,
-      supportsPrescription,
-      frameShape: frameDraft.frameShape.trim(),
-      shape: frameDraft.frameShape.trim(),
-      frameMaterial: frameDraft.frameMaterial.trim(),
-      material: frameDraft.frameMaterial.trim(),
-      frameColour: frameDraft.frameColour.trim(),
-      color: frameDraft.frameColour.trim(),
-      frameOnlyPriceInr: price,
-      priceInr: price,
-      frameSize: frameDraft.frameSize,
-      stockStatus: frameDraft.stockStatus,
-      published: frameDraft.published,
-      collections: selectedCollections,
+    const usedCodes = new Set(
+      allFrameRecords
+        .filter((record) => !editingFrame || record._collection !== editingFrame._collection || record.id !== editingFrame.id)
+        .map((record) => text(record.frameCode).trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const frameCode = uniqueFrameCode(frameDraft.frameCode, frameDraft.name.trim(), usedCodes);
+    const collectionFlags: FrameCollectionFlags = {
       isNewArrival: frameDraft.isNewArrival,
-      isBestSeller: frameDraft.isBestSeller,
       isTrending: frameDraft.isTrending,
-      isFeatured: frameDraft.isFeatured,
-      isVirtualTryOnEnabled: frameDraft.isVirtualTryOnEnabled,
+      isBestSeller: frameDraft.isBestSeller,
       isPremium: frameDraft.isPremium,
       isRecommended: frameDraft.isRecommended,
       isSeasonal: frameDraft.isSeasonal,
       hasOffer: frameDraft.hasOffer,
+    };
+    const body = buildFrameCatalogDocument({
+      frameCode,
+      name: frameDraft.name,
+      brand: frameDraft.brand.trim() || null,
+      categories: frameDraft.categories,
+      audience: frameDraft.audience,
+      supportsPrescription: frameDraft.supportsPrescription,
+      frameShape: frameDraft.frameShape.trim(),
+      frameMaterial: frameDraft.frameMaterial.trim(),
+      frameColour: frameDraft.frameColour.trim(),
+      frameOnlyPriceInr: price,
+      frameSize: frameDraft.frameSize,
+      stockStatus: frameDraft.stockStatus,
+      published: frameDraft.published,
+      isFeatured: frameDraft.isFeatured,
+      isVirtualTryOnEnabled: frameDraft.isVirtualTryOnEnabled,
+      collectionFlags,
       popularityScore: typeof editingFrame?.popularityScore === 'number' ? editingFrame.popularityScore : 0,
-      lensesIncluded: false,
-      lensStartingPriceNote: null,
       colourVariants: Array.isArray(editingFrame?.colourVariants) ? editingFrame.colourVariants : [],
-      imageUrl: frameDraft.imageUrl.trim(),
+      imageUrl: frameDraft.imageUrl,
       imageStoragePath: frameDraft.imageStoragePath,
-      sideImageUrl: frameDraft.sideImageUrl.trim(),
+      sideImageUrl: frameDraft.sideImageUrl,
       sideImageStoragePath: frameDraft.sideImageStoragePath,
-      lifestyleImageUrl: frameDraft.lifestyleImageUrl.trim(),
+      lifestyleImageUrl: frameDraft.lifestyleImageUrl,
       lifestyleImageStoragePath: frameDraft.lifestyleImageStoragePath,
       description: frameDraft.description.trim(),
-      images: [
-        {
-          id: `${slug}-front`,
-          imageUrl: frameDraft.imageUrl.trim(),
-          storagePath: frameDraft.imageStoragePath,
-          angleLabel: 'Front',
-          isPrimary: true,
-        },
-        ...(frameDraft.sideImageUrl.trim() ? [{
-          id: `${slug}-side`,
-          imageUrl: frameDraft.sideImageUrl.trim(),
-          storagePath: frameDraft.sideImageStoragePath,
-          angleLabel: 'Side / Angle',
-          isPrimary: false,
-        }] : []),
-        ...(frameDraft.lifestyleImageUrl.trim() ? [{
-          id: `${slug}-lifestyle`,
-          imageUrl: frameDraft.lifestyleImageUrl.trim(),
-          storagePath: frameDraft.lifestyleImageStoragePath,
-          angleLabel: 'Lifestyle / Model',
-          isPrimary: false,
-        }] : []),
-      ],
-      frameImages: [
-        frameDraft.imageUrl.trim(),
-        ...(frameDraft.sideImageUrl.trim() ? [frameDraft.sideImageUrl.trim()] : []),
-        ...(frameDraft.lifestyleImageUrl.trim() ? [frameDraft.lifestyleImageUrl.trim()] : []),
-      ],
       dimensions: {
         lensWidthMm: Number(frameDraft.lensWidthMm) || 52,
         bridgeMm: Number(frameDraft.bridgeMm) || 18,
         templeLengthMm: Number(frameDraft.templeLengthMm) || 145,
         frameWidthMm: Number(frameDraft.frameWidthMm) || 138,
       },
-      createdAt: editingFrame?.createdAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: editingFrame?.createdAt,
+    });
+    const legacyCollectionFields: DocumentData = {
+      collections: deleteField(),
+      collectionTags: deleteField(),
+      badges: deleteField(),
+      tags: deleteField(),
+      newArrival: deleteField(),
+      new_arrival: deleteField(),
+      bestSeller: deleteField(),
+      best_seller: deleteField(),
     };
 
     try {
-      let savedProduct: AdminRecord;
       if (editingFrame?._collection === 'products') {
-        await updateDoc(doc(db, 'products', editingFrame.id), body);
-        savedProduct = { ...editingFrame, ...body, _collection: 'products' };
+        await updateDoc(doc(db, 'products', editingFrame.id), { ...body, ...legacyCollectionFields });
         setToast('Frame details updated.');
       } else if (editingFrame?._collection === 'frames') {
         const productRef = doc(collection(db, 'products'));
@@ -1642,20 +1766,11 @@ export function AdminDashboardPage() {
         migration.set(productRef, body);
         migration.delete(doc(db, 'frames', editingFrame.id));
         await migration.commit();
-        savedProduct = { ...editingFrame, ...body, id: productRef.id, _collection: 'products' };
         setToast('Frame details updated.');
       } else {
         const productRef = doc(collection(db, 'products'));
         await setDoc(productRef, body);
-        savedProduct = { ...body, id: productRef.id, _collection: 'products' };
         setToast(keepFrameModalOpen ? 'Frame published. Ready for the next frame.' : 'Frame added to the catalog.');
-      }
-      if (configureVirtualTryOn) {
-        setEditingFrame(savedProduct);
-        setKeepFrameModalOpen(false);
-        setFrameEditorOpen(true);
-        setToast('Frame saved. Configure its Virtual Try-On asset below.');
-        return;
       }
       if (keepFrameModalOpen && !editingFrame) {
         const preservedCategories = [...frameDraft.categories];
@@ -1678,6 +1793,7 @@ export function AdminDashboardPage() {
           published: true,
           ...preservedCollections,
         });
+        setMainFrameImageValid(false);
         setEditingFrame(null);
       } else {
         setFrameEditorOpen(false);
@@ -2421,25 +2537,19 @@ export function AdminDashboardPage() {
             ) : null}
 
             {activeSection === 'frames' ? (
-              <FramesSection
-                loading={frames.loading}
-                onAdd={openNewFrame}
-                onBulkAdd={() => setBulkFrameEditorOpen(true)}
-                onDelete={(record) => void removeFrame(record)}
-                onDuplicate={duplicateFrame}
-                onEdit={openFrameEditor}
-                onToggle={(record, field, value) => void updateDocument(record, { [field]: value }, 'Catalog setting updated.')}
-                records={filteredFrames}
-              />
-            ) : null}
-
-            {activeSection === 'virtualTryOn' ? (
-              <VirtualTryOnManagement
-                adminName={user.displayName || user.email || user.uid}
-                products={allFrameRecords}
-                productsError={frames.error}
-                productsLoading={frames.loading}
-              />
+              <>
+                <FramesSection
+                  loading={frames.loading}
+                  onAdd={openNewFrame}
+                  onBulkAdd={openBulkFrameEditor}
+                  onDelete={(record) => void removeFrame(record)}
+                  onDuplicate={duplicateFrame}
+                  onEdit={openFrameEditor}
+                  onToggle={(record, field, value) => void updateDocument(record, { [field]: value }, 'Catalog setting updated.')}
+                  records={filteredFrames}
+                />
+                <ContactLensAdminSection loading={frames.loading} records={frames.records} search={search} />
+              </>
             ) : null}
 
             {activeSection === 'videos' ? (
@@ -2548,18 +2658,18 @@ export function AdminDashboardPage() {
         </div>
       ) : null}
 
-      <nav aria-label="Mobile admin sections" className="fixed inset-x-0 bottom-0 z-[45] border-t border-[#E6E0D7] bg-white/95 px-2 py-2 backdrop-blur lg:hidden">
-        <div className="flex gap-1 overflow-x-auto">
+      <nav aria-label="Mobile admin sections" className="fixed inset-x-0 bottom-0 z-[45] snap-x snap-mandatory touch-pan-x overscroll-x-contain overflow-x-auto border-t border-[#E6E0D7] bg-white/95 px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+        <div className="flex w-max min-w-full gap-1.5">
           {SECTIONS.map(({ key, label, icon: Icon }) => (
             <button
               aria-current={activeSection === key ? 'page' : undefined}
-              className={`flex min-w-[68px] flex-1 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[9px] font-semibold ${activeSection === key ? 'bg-[#F3EEE3] text-[#6F542D]' : 'text-[#77736B]'}`}
+              className={`flex min-h-16 w-[84px] shrink-0 snap-center flex-col items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold leading-tight ${activeSection === key ? 'bg-[#F3EEE3] text-[#6F542D]' : 'text-[#77736B]'}`}
               key={key}
               onClick={() => openSection(key)}
               type="button"
             >
               <Icon className="h-4 w-4" />
-              <span className="whitespace-nowrap">{label}</span>
+              <span className="whitespace-normal text-center">{label}</span>
             </button>
           ))}
         </div>
@@ -2567,11 +2677,10 @@ export function AdminDashboardPage() {
 
       {frameEditorOpen ? (
         <FrameEditor
-          adminName={user.displayName || user.email || user.uid}
-          catalogRecord={editingFrame}
           draft={frameDraft}
           error={actionError}
           editing={Boolean(editingFrame)}
+          imageUploadInProgress={frameImageUploads.size > 0}
           keepModalOpen={keepFrameModalOpen}
           onKeepModalOpenChange={setKeepFrameModalOpen}
           onImageChange={handleMediaChange((url, storagePath) => setFrameDraft((current) => ({
@@ -2589,15 +2698,13 @@ export function AdminDashboardPage() {
             lifestyleImageUrl: url,
             lifestyleImageStoragePath: storagePath,
           })))}
-          testTryOnUrl={editingFrame && frameDraft.name.trim()
-            ? `/try-on?frameCode=${encodeURIComponent(
-                frameDraft.frameCode.trim()
-                  || `EMO-${frameDraft.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18)}`,
-              )}`
-            : ''}
+          onImageUploadStatus={updateFrameImageUploadStatus}
+          onMainImageValidationChange={setMainFrameImageValid}
           onCategoryChange={updateFrameCategory}
+          onAudienceChange={updateFrameAudience}
           onSupportsPrescriptionChange={updatePrescriptionEligibility}
           onChange={updateFrameDraft}
+          onBulkAdd={() => openBulkFrameEditor(true)}
           onClose={closeFrameEditor}
           onSubmit={(event) => void saveFrame(event)}
           saving={savingFrame}
@@ -2607,7 +2714,7 @@ export function AdminDashboardPage() {
       {bulkFrameEditorOpen ? (
         <BulkFrameAddModal
           existingFrameCodes={allFrameRecords.map((record) => text(record.frameCode))}
-          onClose={() => setBulkFrameEditorOpen(false)}
+          onClose={closeBulkFrameEditor}
           onPublish={publishBulkFrames}
         />
       ) : null}
@@ -2951,12 +3058,14 @@ function ActionQueue({
                   <p className="truncate text-sm font-semibold text-[#292822]">
                     {text(record.customerName ?? record.fullName) || 'Customer'}
                   </p>
-                  <StatusPill value={record.status} />
+                  {type === 'visit'
+                    ? <VisitStatusPill value={record.status} />
+                    : <StatusPill value={record.status} />}
                 </div>
                 <p className="mt-1 truncate text-xs text-[#817D75]">
                   {type === 'visit'
                     ? `${visitDate(record)} · ${visitTime(record)} · ${visitFrames(record)}`
-                    : `${orderLines(record).map((line) => text(line.name ?? line.productName ?? line.frameCode)).filter(Boolean).join(', ') || text(record.frameCode) || 'Frame order'} · ${formatInr(orderTotal(record))}`}
+                    : `${orderLines(record).map((line) => text(line.name ?? line.productName ?? line.frameCode)).filter(Boolean).join(', ') || text(record.frameCode) || 'Order'} · ${formatInr(orderTotal(record))}`}
                 </p>
               </div>
               <button
@@ -3189,7 +3298,7 @@ function VisitCard({
       <div className="flex items-start justify-between gap-3">
         <CustomerContact record={record} />
         <div className="flex items-center gap-2">
-          <StatusPill value={record.status} />
+          <VisitStatusPill value={record.status} />
           <ActionIconButton label="Delete visit request" onClick={onDelete}>
             <Trash2 className="h-4 w-4 text-rose-700" />
           </ActionIconButton>
@@ -3228,7 +3337,7 @@ function VisitStatusSelect({ onChange, status }: { onChange: (status: string) =>
         aria-label="Update visit status"
         className={`h-9 min-w-[130px] appearance-none rounded-full border-0 py-0 pl-3 pr-8 text-[11px] font-semibold outline-none ring-1 ring-inset ring-black/5 ${statusTone(status)}`}
         onChange={(event) => onChange(event.target.value)}
-        value={VISIT_STATUSES.some((option) => option.value === normalizeStatus(status)) ? normalizeStatus(status) : 'NEW_REQUEST'}
+        value={visitStatusValue(status)}
       >
         {VISIT_STATUSES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
@@ -3257,13 +3366,13 @@ function orderWhatsAppUrl(record: AdminRecord): string {
   if (record.whatsappUpdatesOptIn !== true) return '';
   const normalizedPhone = normalizePhone(text(record.customerPhone ?? record.phone));
   if (!normalizedPhone) return '';
-  const frames = orderLines(record).map((line) => {
+  const items = orderLines(record).map((line) => {
     const name = text(line.name ?? line.productName ?? line.frameCode) || 'Eyewear frame';
     const code = text(line.frameCode);
     const quantity = Number(line.quantity ?? record.quantity ?? 1);
     return `${name}${code ? ` (${code})` : ''} × ${Number.isInteger(quantity) && quantity > 0 ? quantity : 1}`;
   });
-  const frameDetails = frames.join(', ') || text(record.productName ?? record.frameCode) || 'Eyewear frame';
+  const itemDetails = items.join(', ') || text(record.productName ?? record.frameCode) || 'Catalog item';
   const name = text(record.customerName ?? record.fullName) || 'Customer';
   const code = orderCode(record);
   const rawStatus = normalizeStatus(record.status);
@@ -3292,10 +3401,12 @@ function orderWhatsAppUrl(record: AdminRecord): string {
   const message = [
     `Hello ${name}, this is Eye Metro Optics.`,
     `Update for order #${code}: ${status}.`,
-    `Frame: ${frameDetails}.`,
+    `${record.orderType === 'CONTACT_LENS' ? 'Contact lenses' : 'Frame'}: ${itemDetails}.`,
     `Amount: ${formatInr(orderTotal(record))}.`,
     `Handover: ${fulfillment}.`,
-    'Power or prescription lenses require a showroom visit or contact with our optical team.',
+    record.orderType === 'CONTACT_LENS'
+      ? 'Contact the showroom if you need help with your order.'
+      : 'Power or prescription lenses require a showroom visit or contact with our optical team.',
     rawStatus === 'CANCELLED' || rawStatus === 'CANCELED'
       ? `Cancellation reason: ${text(record.cancelReason) || 'Please contact our showroom for details.'}`
       : '',
@@ -3334,7 +3445,7 @@ function OrdersSection({
     {
       accent: 'bg-[#F1EBDD] text-[#80643A]',
       icon: <ShoppingBag className="h-4 w-4" />,
-      label: 'All frame orders',
+      label: 'All orders',
       note: 'Across every status',
       value: allRecords.length,
     },
@@ -3386,7 +3497,7 @@ function OrdersSection({
         count={loading ? 'Loading' : records.length}
         description="Update order status, offline payment, pickup or delivery handover details, customer updates, and cancellations."
         icon={<ShoppingBag className="h-4 w-4" />}
-        title="Frame orders"
+        title="Orders"
       />
       <div aria-label="Filter orders by status" className="flex flex-wrap gap-2 border-b border-[#F0ECE5] px-4 py-3" role="group">
         {ORDER_FILTERS.map((option) => (
@@ -3878,11 +3989,11 @@ function FramesSection({
         action={(
           <div className="flex flex-wrap gap-2">
             <Button onClick={onAdd} size="sm"><Plus className="h-3.5 w-3.5" /> Add Frame</Button>
-            <Button onClick={onBulkAdd} size="sm" variant="outline">Batch Add</Button>
+            <Button onClick={onBulkAdd} size="sm" variant="outline">Add Multiple Frames</Button>
           </div>
         )}
         count={loading ? 'Loading' : records.length}
-        description="Manage Men, Women, and Kids tags, frame categories, pricing, availability, and Virtual Try-On media."
+        description="Manage Men, Women, and Kids tags, frame categories, pricing, and availability."
         icon={<Glasses className="h-4 w-4" />}
         title="Eyewear catalog"
       />
@@ -3891,7 +4002,6 @@ function FramesSection({
           {records.map((record) => {
             const imageUrl = frameImage(record);
             const stock = normalizeStatus(record.stockStatus) !== 'UNAVAILABLE';
-            const virtualTryOn = record.isVirtualTryOnEnabled !== false;
             return (
               <article key={`${record._collection}-${record.id}`} className="overflow-hidden rounded-2xl border border-[#EAE5DC] bg-white">
                 <div className="relative h-44 bg-[#F5F2ED]">
@@ -3937,15 +4047,6 @@ function FramesSection({
                         type="checkbox"
                       />
                       Featured
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-[10px] font-medium text-[#68645C]">
-                      <input
-                        checked={virtualTryOn}
-                        className="accent-[#8A6B3F]"
-                        onChange={(event) => onToggle(record, 'isVirtualTryOnEnabled', event.target.checked)}
-                        type="checkbox"
-                      />
-                      Virtual Try-On
                     </label>
                     <span className="ml-auto text-[10px] text-[#A09C94]">{text(record._collection)}</span>
                   </div>
@@ -4853,38 +4954,45 @@ function CampEditor({
 }
 
 function FrameEditor({
-  adminName,
-  catalogRecord,
   draft,
   error,
   editing,
+  imageUploadInProgress,
   keepModalOpen,
   onKeepModalOpenChange,
   onImageChange,
   onSideImageChange,
   onLifestyleImageChange,
+  onImageUploadStatus,
+  onMainImageValidationChange,
+  onBulkAdd,
   onCategoryChange,
+  onAudienceChange,
   onSupportsPrescriptionChange,
   onChange,
-  testTryOnUrl,
   onClose,
   onSubmit,
   saving,
 }: {
-  adminName: string;
-  catalogRecord: AdminRecord | null;
   draft: FrameDraft;
   error: string;
   editing: boolean;
+  imageUploadInProgress: boolean;
   keepModalOpen: boolean;
   onKeepModalOpenChange: (checked: boolean) => void;
   onImageChange: (url: string, storagePath: string) => void;
   onSideImageChange: (url: string, storagePath: string) => void;
   onLifestyleImageChange: (url: string, storagePath: string) => void;
+  onImageUploadStatus: (
+    slot: 'main' | 'side' | 'lifestyle',
+    status: 'processing' | 'complete' | 'failed',
+  ) => void;
+  onMainImageValidationChange: (valid: boolean, message?: string) => void;
+  onBulkAdd: () => void;
   onCategoryChange: (category: string, selected: boolean) => void;
+  onAudienceChange: (audience: AudienceGender) => void;
   onSupportsPrescriptionChange: (supportsPrescription: boolean) => void;
   onChange: (key: FrameDraftField, value: string | boolean) => void;
-  testTryOnUrl: string;
   onClose: () => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
   saving: boolean;
@@ -4944,30 +5052,26 @@ function FrameEditor({
     </label>
   );
 
-  const virtualTryOnProduct = catalogRecord?._collection === 'products'
-    ? {
-        ...catalogRecord,
-        name: draft.name,
-        title: draft.name,
-        frameCode: draft.frameCode,
-        imageUrl: draft.imageUrl,
-        isVirtualTryOnEnabled: draft.isVirtualTryOnEnabled,
-      }
-    : null;
-
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#141413]/60 p-3 backdrop-blur-sm sm:p-6" onMouseDown={(event) => {
       if (event.target === event.currentTarget && !saving) onClose();
     }}>
       <form className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#E4DED5] bg-[#FAF7F2] shadow-[0_24px_70px_-36px_rgba(20,20,19,0.45)]" onSubmit={onSubmit}>
-        <div className="z-10 flex shrink-0 items-start justify-between gap-4 border-b border-[#E9E4DC] bg-[#FAF8F5] px-4 py-3 sm:px-5">
+        <div className="z-10 flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-[#E9E4DC] bg-[#FAF8F5] px-4 py-3 sm:flex-nowrap sm:gap-4 sm:px-5">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#96774A]">Catalog editor</p>
             <h2 className="mt-1 font-serif text-2xl font-semibold text-[#1D1C19]">{editing ? 'Edit frame' : 'Add a new frame'}</h2>
           </div>
-          <button aria-label="Close frame editor" className="rounded-full p-2 text-[#77736B] hover:bg-[#EFEBE4]" disabled={saving} onClick={onClose} type="button">
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {!editing ? (
+              <Button className="max-w-[200px] whitespace-normal text-[10px] leading-tight sm:max-w-none sm:whitespace-nowrap sm:text-xs" onClick={onBulkAdd} size="sm" type="button" variant="outline">
+                Bulk / Multiple Frames (Same Price)
+              </Button>
+            ) : null}
+            <button aria-label="Close frame editor" className="rounded-full p-2 text-[#77736B] hover:bg-[#EFEBE4]" disabled={saving} onClick={onClose} type="button">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="grid min-w-0 items-start gap-4 p-4 sm:p-5 md:grid-cols-[minmax(0,1fr)_190px]">
@@ -4982,12 +5086,12 @@ function FrameEditor({
                   {textField('frameOnlyPriceInr', 'Frame-Only Price (₹)', { type: 'number', min: '450', required: true })}
                 </div>
                 <fieldset className="sm:col-span-2">
-                  <legend className="text-xs font-medium text-[#504D46]">Frame type</legend>
+                  <legend className="text-xs font-medium text-[#504D46]">Frame type / category</legend>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {(['Eyeglasses', 'Sunglasses', 'Prescription Frames', 'Fashion Frames', 'Premium Frames'] as const).map((category) => (
+                    {FRAME_TYPE_CATEGORY_OPTIONS.map(({ category, label }) => (
                       <label className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium ${draft.categories.includes(category) ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={category}>
                         <input checked={draft.categories.includes(category)} className="h-3.5 w-3.5 accent-[#80643A]" onChange={(event) => onCategoryChange(category, event.target.checked)} type="checkbox" />
-                        {category === 'Prescription Frames' ? 'Prescription' : category}
+                        {label}
                       </label>
                     ))}
                   </div>
@@ -4995,13 +5099,12 @@ function FrameEditor({
                 <fieldset className="sm:col-span-2">
                   <legend className="text-xs font-medium text-[#504D46]">Audience</legend>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {(['Men', 'Women', 'Kids'] as const).map((category) => (
-                      <label className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium ${draft.categories.includes(category) ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={category}>
-                        <input checked={draft.categories.includes(category)} className="h-3.5 w-3.5 accent-[#80643A]" onChange={(event) => onCategoryChange(category, event.target.checked)} type="checkbox" />
-                        {category}
+                    {FRAME_AUDIENCE_OPTIONS.map(({ value, label }) => (
+                      <label className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium ${draft.audience === value ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={value}>
+                        <input checked={draft.audience === value} className="h-3.5 w-3.5 accent-[#80643A]" name="frame-audience" onChange={() => onAudienceChange(value)} type="radio" />
+                        {label}
                       </label>
                     ))}
-                    <span className="self-center text-[10px] text-[#8D887E]">None selected = Unisex</span>
                   </div>
                 </fieldset>
                 <div className="sm:col-span-2">
@@ -5011,44 +5114,13 @@ function FrameEditor({
                     kind="image"
                     label="Main frame image (Required)"
                     onChange={onImageChange}
+                    onUploadStatus={(status) => onImageUploadStatus('main', status)}
+                    onValidationChange={onMainImageValidationChange}
+                    required
                     showEmptyPreview={false}
                     storagePath={draft.imageStoragePath}
                     url={draft.imageUrl}
                   />
-                </div>
-                <div className="sm:col-span-2">
-                  {virtualTryOnProduct ? (
-                    <details className="overflow-hidden rounded-2xl border border-[#E6E0D7] bg-white">
-                      <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-[#504D46]">
-                        Virtual Try-On assets
-                        <span className="mt-1 block text-[10px] font-normal text-[#8D887E]">
-                          Upload a PNG or GLB, preview calibration, and approve it here or from the Virtual Try-On tab.
-                        </span>
-                      </summary>
-                      <div className="border-t border-[#EEE9E1] p-3">
-                        <VirtualTryOnManagement
-                          adminName={adminName}
-                          embedded
-                          products={[virtualTryOnProduct]}
-                        />
-                      </div>
-                    </details>
-                  ) : (
-                    <div className="rounded-2xl border border-[#E6E0D7] bg-white p-4">
-                      <p className="text-xs font-semibold text-[#504D46]">Virtual Try-On PNG / GLB (optional)</p>
-                      <p className="mt-1 text-[10px] leading-5 text-[#8D887E]">
-                        Save the frame first to enable its upload picker. This editor will stay open so you can add and approve the asset next.
-                      </p>
-                      <button
-                        className="mt-3 inline-flex min-h-9 items-center rounded-full bg-[#80643A] px-4 text-xs font-semibold text-white hover:bg-[#6D542F]"
-                        name="submitAction"
-                        type="submit"
-                        value="configure-try-on"
-                      >
-                        Save frame &amp; add VTO asset
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>
@@ -5060,8 +5132,8 @@ function FrameEditor({
                 type="button"
               >
                 <span>
-                  <span className="block text-xs font-semibold text-[#504D46]">More options</span>
-                  <span className="mt-1 block text-[10px] text-[#8D887E]">Categories, audience, availability, measurements, and extra media</span>
+                  <span className="block text-xs font-semibold text-[#504D46]">More details &amp; media (optional)</span>
+                  <span className="mt-1 block text-[10px] text-[#8D887E]">Availability, branding, measurements, extra photos, and collections</span>
                 </span>
                 <ChevronDown className={`h-4 w-4 transition ${advancedOpen ? 'rotate-180' : ''}`} />
               </button>
@@ -5070,7 +5142,7 @@ function FrameEditor({
                   <div className="grid gap-3 sm:grid-cols-2">
                     {selectField('stockStatus', 'Availability status', ['AVAILABLE', 'UNAVAILABLE'])}
                     <label className="block space-y-1.5 text-xs font-medium text-[#504D46]">
-                      Virtual Try-On fit size
+                      Frame size
                       <select
                         className="h-10 w-full rounded-xl border border-[#E4DED5] bg-white px-3 text-sm outline-none focus:border-[#A98550] focus:ring-2 focus:ring-[#A98550]/10"
                         onChange={(event) => onChange('frameSize', event.target.value)}
@@ -5082,18 +5154,6 @@ function FrameEditor({
                       </select>
                     </label>
                   </div>
-                  {toggleField('isVirtualTryOnEnabled', 'Enable Virtual Try-On')}
-                  <fieldset>
-                    <legend className="text-xs font-medium text-[#504D46]">Storefront tags</legend>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {FRAME_COLLECTION_OPTIONS.filter(({ key }) => ['isNewArrival', 'isTrending', 'isBestSeller'].includes(key)).map(({ key, label }) => (
-                        <label className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-2 text-xs font-medium ${draft[key] ? 'border-[#80643A] bg-[#F3EAD8] text-[#5E4A2D]' : 'border-[#EAE5DC] bg-white text-[#4C4942]'}`} key={key}>
-                          <input checked={draft[key]} className="h-3.5 w-3.5 accent-[#80643A]" onChange={(event) => onChange(key, event.target.checked)} type="checkbox" />
-                          {label}
-                        </label>
-                      ))}
-                    </div>
-                  </fieldset>
                   <div className="grid gap-3 sm:grid-cols-2">
                     {textField('frameShape', 'Shape')}
                     {textField('frameColour', 'Colour')}
@@ -5104,21 +5164,28 @@ function FrameEditor({
                     <span>Supports prescription lenses</span>
                     <input checked={draft.supportsPrescription} className="h-4 w-4 accent-[#80643A]" onChange={(event) => onSupportsPrescriptionChange(event.target.checked)} type="checkbox" />
                   </label>
-                  <MediaUploadField allowExternalUrl folder="frames" kind="image" label="Side / angle photo (optional)" onChange={onSideImageChange} storagePath={draft.sideImageStoragePath} url={draft.sideImageUrl} />
-                  <MediaUploadField allowExternalUrl folder="frames" kind="image" label="Lifestyle / model photo (optional)" onChange={onLifestyleImageChange} storagePath={draft.lifestyleImageStoragePath} url={draft.lifestyleImageUrl} />
-                  {testTryOnUrl ? (
-                    <div className="space-y-1">
-                      <a
-                        className="inline-flex min-h-9 items-center rounded-full border border-[#B8996E] bg-[#F3ECE0] px-3 text-xs font-semibold text-[#1A1714] hover:bg-[#EFE4D0]"
-                        href={testTryOnUrl}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        Test saved frame in Virtual Try-On
-                      </a>
-                      <p className="text-[10px] text-[#8D887E]">Save frame changes before opening its live photo-based preview.</p>
-                    </div>
-                  ) : null}
+                  <MediaUploadField
+                    allowExternalUrl
+                    folder="frames"
+                    kind="image"
+                    label="Side / angle photo (optional)"
+                    onChange={onSideImageChange}
+                    onUploadStatus={(status) => onImageUploadStatus('side', status)}
+                    showEmptyPreview={false}
+                    storagePath={draft.sideImageStoragePath}
+                    url={draft.sideImageUrl}
+                  />
+                  <MediaUploadField
+                    allowExternalUrl
+                    folder="frames"
+                    kind="image"
+                    label="Lifestyle / model photo (optional)"
+                    onChange={onLifestyleImageChange}
+                    onUploadStatus={(status) => onImageUploadStatus('lifestyle', status)}
+                    showEmptyPreview={false}
+                    storagePath={draft.lifestyleImageStoragePath}
+                    url={draft.lifestyleImageUrl}
+                  />
                   <div className="grid gap-3 sm:grid-cols-2">
                     {textField('lensWidthMm', 'Lens width (mm)', { type: 'number', min: '1' })}
                     {textField('bridgeMm', 'Bridge (mm)', { type: 'number', min: '1' })}
@@ -5179,7 +5246,9 @@ function FrameEditor({
             </label>
           ) : null}
           <Button onClick={onClose} type="button" variant="outline">Cancel</Button>
-          <Button disabled={saving} type="submit">{saving ? 'Publishing…' : editing ? 'Save changes' : 'Publish Frame'}</Button>
+          <Button disabled={saving || imageUploadInProgress} type="submit">
+            {saving ? 'Publishing…' : imageUploadInProgress ? 'Uploading image…' : editing ? 'Save changes' : 'Publish Frame'}
+          </Button>
         </div>
       </form>
     </div>

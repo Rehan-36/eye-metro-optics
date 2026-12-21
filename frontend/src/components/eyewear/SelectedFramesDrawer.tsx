@@ -55,7 +55,7 @@ export function SelectedFramesDrawer() {
                     No frames selected for your visit yet
                   </p>
                   <p className="mt-1 text-xs text-charcoal-500">
-                    Click “Book Store Visit” on any frame or in Virtual Try-On to add frames here.
+                    Click “Book Store Visit” on any frame to add frames here.
                   </p>
                 </div>
               ) : (

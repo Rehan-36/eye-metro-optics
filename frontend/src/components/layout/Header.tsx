@@ -59,7 +59,17 @@ const NAV_ITEMS = [
 export function Header() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { profile, adminVerified, loading: authLoading, logout } = useAuth();
+  const { user, profile, adminVerified, loading: authLoading, logout } = useAuth();
+  const adminNameCandidates = [
+    user?.displayName,
+    profile?.fullName,
+    user?.email?.split('@')[0],
+  ].map((name) => name?.trim() ?? '');
+  const adminName = profile?.role === 'ADMIN'
+    ? adminNameCandidates.find((name) => name.length > 0
+      && name.toLowerCase() !== 'admin'
+      && name.toLowerCase() !== 'administrator') ?? profile.fullName
+    : profile?.fullName ?? '';
   const { selectedFrames, wishlistIds, setIsTrayOpen } = useStorefront();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -171,7 +181,7 @@ export function Header() {
             <Link to="/" className="group inline-flex min-w-0 items-center">
               <img
                 alt="Metro Optics — Your Vision, Our Priority"
-                className="h-6 w-auto object-contain mix-blend-multiply sm:h-7"
+                className="h-auto max-h-6 w-auto max-w-full object-contain mix-blend-multiply"
                 src="/images/metro-optics-logo.png"
               />
             </Link>
@@ -235,14 +245,14 @@ export function Header() {
                 aria-haspopup="dialog"
                 aria-expanded={accountOpen}
                 aria-label="Open My Account"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D5C5AA] bg-white p-1 transition hover:border-[#9A5B13] sm:h-10 sm:w-10 md:w-auto md:gap-2 md:pl-1.5 md:pr-3"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#2D2D2D] bg-[#141414] p-1 text-white transition hover:-translate-y-0.5 hover:border-[#555555] hover:bg-[#202020] sm:h-10 sm:w-10 md:w-auto md:gap-2 md:pl-1.5 md:pr-3"
               >
                 <AccountAvatar
                   className="h-7 w-7 text-xs"
-                  name={profile.fullName}
+                  name={adminName}
                   photoUrl={profile.photoUrl}
                 />
-                <span className="hidden text-xs font-semibold text-[#1A1714] md:inline">My Account</span>
+                <span className="hidden text-xs font-semibold text-white md:inline">My Account</span>
               </button>
             ) : authLoading ? (
               <button
@@ -258,7 +268,7 @@ export function Header() {
               <Link
                 to="/login"
                 aria-label="Login"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D5C5AA] bg-white text-charcoal-700 transition hover:border-[#9A5B13] sm:h-10 sm:w-auto sm:gap-1.5 sm:px-3"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#2D2D2D] bg-[#141414] text-white transition hover:-translate-y-0.5 hover:border-[#555555] hover:bg-[#202020] sm:h-10 sm:w-auto sm:gap-1.5 sm:px-3"
               >
                 <User className="h-4 w-4 shrink-0" />
                 <span className="hidden text-xs font-semibold sm:inline">Login</span>
@@ -512,7 +522,7 @@ export function Header() {
                         >
                           <AccountAvatar
                             className="h-7 w-7 text-xs"
-                            name={profile.fullName}
+                            name={adminName}
                             photoUrl={profile.photoUrl}
                           />
                           <span>My Account</span>
@@ -544,8 +554,8 @@ export function Header() {
         isOpen={accountOpen}
         onClose={() => setAccountOpen(false)}
         title="My Account"
-        subtitle={profile?.fullName}
-        maxWidthClass={profile?.role === 'ADMIN' ? 'max-w-lg' : 'max-w-5xl'}
+        subtitle={profile ? adminName : undefined}
+        maxWidthClass="max-w-lg"
         portal
       >
         {profile?.role === 'CUSTOMER' ? (
@@ -555,11 +565,11 @@ export function Header() {
             <div className="flex items-center gap-4 rounded-2xl border border-[#E3D7C3] bg-white p-5">
               <AccountAvatar
                 className="h-14 w-14 text-xl"
-                name={profile.fullName}
+                name={adminName}
                 photoUrl={profile.photoUrl}
               />
               <div className="min-w-0">
-                <h3 className="font-display text-xl font-semibold text-[#1A1714]">{profile.fullName}</h3>
+                <h3 className="font-display text-xl font-semibold text-[#1A1714]">{adminName}</h3>
                 <p className="mt-1 break-all text-sm text-charcoal-600">{profile.email || profile.authEmail}</p>
                 <p className="mt-2 text-xs font-bold tracking-wider text-[#9A5B13]">ADMIN</p>
               </div>
@@ -577,7 +587,7 @@ export function Header() {
               <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{accountError}</p>
             ) : null}
             <button
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#D5C5AA] bg-white px-4 py-3 text-sm font-semibold text-[#1A1714] transition hover:bg-[#F3ECE0]"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#2D2D2D] bg-[#111111] px-4 py-3 text-sm font-semibold text-white transition hover:bg-[#252525]"
               onClick={() => void handleAccountLogout()}
               type="button"
             >

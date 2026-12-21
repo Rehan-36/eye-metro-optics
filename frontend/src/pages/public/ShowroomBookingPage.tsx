@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/Button';
 import { useAuth } from '@/context/AuthContext';
 import { useStorefront } from '@/context/StorefrontContext';
-import { db, isFirebaseConfigured } from '@/lib/firebase';
+import { auth, db, isFirebaseConfigured } from '@/lib/firebase';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 import { normalizePhone } from '@/lib/auth';
 
@@ -111,10 +111,15 @@ export function ShowroomBookingPage() {
       setError('Please wait while we check your account session.');
       return;
     }
-    const customerProfile = user && profile && user.uid === profile.uid && profile.role === 'CUSTOMER'
+    const customerProfile = user && profile && user.uid === profile.uid
+      && profile.role === 'CUSTOMER' && profile.status === 'ACTIVE'
       ? profile
       : null;
-    if ((user && !customerProfile) || (profile && !user)) {
+    if (
+      (user && !customerProfile)
+      || (profile && !user)
+      || (customerProfile && auth.currentUser?.uid !== customerProfile.uid)
+    ) {
       setError('Your signed-in account could not be verified for this request. Please log out or contact the showroom.');
       return;
     }
@@ -174,11 +179,15 @@ export function ShowroomBookingPage() {
     setBusy(true);
     try {
       if (!isFirebaseConfigured) throw new Error('Booking services are not configured yet.');
+      if (auth.currentUser?.uid !== customerProfile.uid) {
+        setError('Your account changed before the visit could be saved. Please try again.');
+        return;
+      }
       const booking = await addDoc(collection(db, 'showroomBookings'), {
         userId: customerProfile.uid,
         customerId: customerProfile.uid,
         customerName: customerProfile.fullName,
-        customerPhone: customerProfile.phone,
+        customerPhone,
         note: visitDraft.note.trim(),
         preferredDate: visitDraft.preferredDate,
         preferredTime: visitDraft.preferredTime,
@@ -192,6 +201,10 @@ export function ShowroomBookingPage() {
         updatedAt: serverTimestamp(),
       });
       const reference = `EMB-${booking.id.slice(0, 8).toUpperCase()}`;
+      if (auth.currentUser?.uid !== customerProfile.uid) {
+        setError(`Visit request ${reference} was saved to the previous account. Sign back in to that account to view it.`);
+        return;
+      }
       setConfirmation(`Your showroom visit request ${reference} has been received. The showroom will confirm availability.`);
       try {
         sessionStorage.removeItem(VISIT_DRAFT_KEY);

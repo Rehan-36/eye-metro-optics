@@ -11,6 +11,7 @@ interface MediaUploadFieldProps {
   label: string;
   onChange: (url: string, storagePath: string, source?: MediaUploadSource) => void;
   onUploadStatus?: (status: MediaUploadStatus, message?: string) => void;
+  onValidationChange?: (valid: boolean, message?: string) => void;
   allowedImageTypes?: readonly string[];
   storagePath: string;
   url: string;
@@ -18,6 +19,7 @@ interface MediaUploadFieldProps {
   allowExternalUrl?: boolean;
   previewVideo?: boolean;
   showEmptyPreview?: boolean;
+  required?: boolean;
 }
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -30,12 +32,22 @@ function safeFileName(fileName: string): string {
   return fileName.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '') || 'upload';
 }
 
+function resolveHttpUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function MediaUploadField({
   folder,
   kind,
   label,
   onChange,
   onUploadStatus,
+  onValidationChange,
   allowedImageTypes,
   storagePath,
   url,
@@ -43,20 +55,27 @@ export function MediaUploadField({
   allowExternalUrl = false,
   previewVideo = false,
   showEmptyPreview = true,
+  required = false,
 }: MediaUploadFieldProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
-  const [externalMode, setExternalMode] = useState(false);
-  const [externalValue, setExternalValue] = useState(storagePath ? '' : url);
+  const [previewError, setPreviewError] = useState('');
+  const [externalMode, setExternalMode] = useState(allowExternalUrl && kind === 'image');
+  const [externalValue, setExternalValue] = useState(url);
   const [localPreview, setLocalPreview] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<XMLHttpRequest | null>(null);
   const localPreviewRef = useRef('');
   const mountedRef = useRef(false);
+  const activeImagePreviewRef = useRef('');
   const maxBytes = kind === 'image'
     ? MAX_IMAGE_BYTES
     : kind === 'video' ? MAX_VIDEO_BYTES : MAX_MODEL_BYTES;
   const previewUrl = localPreview || url;
+  const displayPreviewUrl = externalMode && kind === 'image'
+    ? error ? '' : resolveHttpUrl(externalValue) ?? ''
+    : previewUrl;
+  activeImagePreviewRef.current = displayPreviewUrl;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -68,11 +87,12 @@ export function MediaUploadField({
   }, []);
 
   useEffect(() => {
-    setExternalValue(storagePath ? '' : url);
-  }, [storagePath, url]);
+    setExternalValue(url);
+  }, [url]);
 
   const uploadFile = async (file: File) => {
     setError('');
+    setPreviewError('');
     const isAllowedType = kind === 'image'
       ? (allowedImageTypes ?? IMAGE_TYPES).includes(file.type)
       : kind === 'video'
@@ -129,6 +149,7 @@ export function MediaUploadField({
       return;
     }
 
+    onValidationChange?.(false, 'Waiting for the uploaded image to be ready.');
     if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
     const objectUrl = URL.createObjectURL(file);
     localPreviewRef.current = objectUrl;
@@ -216,20 +237,21 @@ export function MediaUploadField({
 
   const setExternalUrl = (value: string) => {
     setError('');
+    setPreviewError('');
     if (!value.trim()) {
       onChange('', '', 'external');
+      onValidationChange?.(!required);
       return;
     }
-    try {
-      const parsed = new URL(value.trim());
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        setError(`Use a valid HTTPS ${kind} URL.`);
-        return;
-      }
-      onChange(parsed.toString(), '', 'external');
-    } catch {
-      setError(`Enter a valid external ${kind} URL.`);
+    const parsedUrl = resolveHttpUrl(value);
+    if (!parsedUrl) {
+      const message = `Enter a valid HTTP or HTTPS ${kind} URL.`;
+      setError(message);
+      onValidationChange?.(false, message);
+      return;
     }
+    onValidationChange?.(false, 'Waiting for the image preview to load.');
+    onChange(parsedUrl, '', 'external');
   };
 
   return (
@@ -241,12 +263,12 @@ export function MediaUploadField({
             className="text-[11px] font-semibold text-[#80643A] hover:underline"
             onClick={() => {
               setExternalMode((current) => !current);
-              setExternalValue(storagePath ? '' : url);
+              setExternalValue(url);
               setError('');
             }}
             type="button"
           >
-            {externalMode ? 'Upload a file instead' : 'Paste external URL'}
+            {externalMode ? 'Upload a file instead' : kind === 'image' ? 'Paste Image URL' : 'Paste external URL'}
           </button>
         ) : null}
       </div>
@@ -255,9 +277,12 @@ export function MediaUploadField({
         <input
           aria-label={`${label} external URL`}
           className="h-10 w-full rounded-xl border border-[#E4DED5] bg-white px-3 text-sm outline-none focus:border-[#A98550]"
-          onBlur={() => setExternalUrl(externalValue)}
-          onChange={(event) => setExternalValue(event.target.value)}
-          placeholder="https://..."
+          onChange={(event) => {
+            const value = event.target.value;
+            setExternalValue(value);
+            setExternalUrl(value);
+          }}
+          placeholder={kind === 'image' ? 'Paste image URL (https://...)' : 'https://...'}
           type="url"
           value={externalValue}
         />
@@ -312,14 +337,37 @@ export function MediaUploadField({
         </div>
       ) : null}
 
-      {previewUrl ? (
+      {displayPreviewUrl ? (
         <div className="relative overflow-hidden rounded-xl border border-[#E8E3DB] bg-[#F5F2ED]">
           {kind === 'image' ? (
-            <img alt={`${label} preview`} className="max-h-48 w-full object-contain" src={previewUrl} />
+            previewError ? (
+              <div className="flex min-h-24 flex-col items-center justify-center gap-2 px-4 py-3 text-center text-xs text-rose-700" role="alert">
+                <ImagePlus className="h-5 w-5" />
+                <span>Image preview unavailable. Check the URL or choose another image.</span>
+              </div>
+            ) : (
+              <img
+                alt={`${label} preview`}
+                className="max-h-48 w-full object-contain"
+                onError={() => {
+                  if (activeImagePreviewRef.current !== displayPreviewUrl) return;
+                  const message = 'This image URL could not be loaded. Check the link or choose a different image.';
+                  setPreviewError(message);
+                  onValidationChange?.(false, message);
+                }}
+                onLoad={() => {
+                  if (activeImagePreviewRef.current !== displayPreviewUrl) return;
+                  if (localPreviewRef.current === displayPreviewUrl) return;
+                  setPreviewError('');
+                  onValidationChange?.(true);
+                }}
+                src={displayPreviewUrl}
+              />
+            )
           ) : kind === 'video' && (previewVideo || storagePath || localPreview) ? (
-            <video className="max-h-52 w-full bg-black" controls preload="metadata" src={previewUrl} />
+            <video className="max-h-52 w-full bg-black" controls preload="metadata" src={displayPreviewUrl} />
           ) : (
-            <a className="flex items-center gap-2 p-3 text-xs font-semibold text-[#80643A] hover:underline" href={previewUrl} rel="noreferrer" target="_blank">
+            <a className="flex items-center gap-2 p-3 text-xs font-semibold text-[#80643A] hover:underline" href={displayPreviewUrl} rel="noreferrer" target="_blank">
               <ExternalLink className="h-4 w-4" />
               {kind === 'model' ? 'Open GLB model' : 'Open linked video'}
             </a>
@@ -331,6 +379,8 @@ export function MediaUploadField({
               onClick={() => {
                 onChange('', '');
                 setExternalValue('');
+                setPreviewError('');
+                onValidationChange?.(!required);
                 if (localPreviewRef.current) URL.revokeObjectURL(localPreviewRef.current);
                 localPreviewRef.current = '';
                 setLocalPreview('');
@@ -348,6 +398,7 @@ export function MediaUploadField({
       ) : null}
 
       {error ? <p className="text-xs text-rose-700" role="alert">{error}</p> : null}
+      {previewError ? <p className="text-xs text-rose-700" role="alert">{previewError}</p> : null}
     </div>
   );
 }

@@ -205,7 +205,12 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <StorefrontProvider>
         <AuthProvider>
-          <BrowserRouter>
+          <BrowserRouter
+            future={{
+              v7_startTransition: true,
+              v7_relativeSplatPath: true,
+            }}
+          >
             <Routes>
               <Route element={<MainLayout />}>
                 <Route path="/" element={<HomePage />} />
@@ -218,7 +223,7 @@ export function App() {
                     <Suspense
                       fallback={
                         <div className="container-editorial py-16 text-center text-sm text-charcoal-600">
-                          Loading Virtual Try-On...
+                          Loading page...
                         </div>
                       }
                     >

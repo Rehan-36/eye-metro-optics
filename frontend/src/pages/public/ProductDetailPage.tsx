@@ -228,15 +228,13 @@ export function ProductDetailPage() {
               </Button>
             </div>
 
-            <div className={`grid gap-2 ${product.isVirtualTryOnEnabled === false ? 'grid-cols-2' : 'grid-cols-3'}`}>
-              {product.isVirtualTryOnEnabled !== false ? (
-                <Link to={buildVirtualTryOnUrl(product)}>
-                  <Button variant="secondary" fullWidth size="sm">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Virtual Try-On
-                  </Button>
-                </Link>
-              ) : null}
+            <div className="grid grid-cols-3 gap-2">
+              <Link to={buildVirtualTryOnUrl(product)}>
+                <Button variant="secondary" fullWidth size="sm">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Virtual Try-On
+                </Button>
+              </Link>
 
               <Button
                 variant="outline"

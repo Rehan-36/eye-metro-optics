@@ -9,6 +9,13 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { PREVIEW_PRODUCTS } from '@/data/devPreviewFixtures';
+import { isContactLensCatalogItem } from '@/lib/contact-lenses';
+import { normalizeAudienceValue } from '@/lib/audience';
+import {
+  hasFrameCollectionMetadata,
+  readFrameCollectionFlag,
+  type FrameCollectionKey,
+} from '@/lib/frame-catalog';
 import { db } from '@/lib/firebase';
 import { mapVirtualTryOnAssets, mapVirtualTryOnConfiguration } from '@/lib/virtualTryOn';
 import type { FrameSize, Product } from '@/types/eyewear';
@@ -22,36 +29,6 @@ const DEFAULT_DIMENSIONS: Product['dimensions'] = {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : value == null ? '' : String(value);
-}
-
-function normalizeAudience(value: unknown): Product['audience'] | null {
-  const normalized = text(value).trim().toUpperCase().replace(/[^A-Z]/g, '');
-  if (normalized.startsWith('MEN') || normalized === 'MALE') return 'MEN';
-  if (
-    normalized.startsWith('WOMEN')
-    || normalized.startsWith('WOMAN')
-    || normalized.startsWith('LADY')
-    || normalized === 'FEMALE'
-  ) return 'WOMEN';
-  if (normalized.startsWith('KID') || normalized.startsWith('CHILD') || normalized.startsWith('JUNIOR')) {
-    return 'KIDS';
-  }
-  if (normalized.startsWith('UNISEX') || normalized === 'ALL') return 'UNISEX';
-  return null;
-}
-
-function collectionValues(data: DocumentData): string[] {
-  return ['collections', 'collectionTags', 'badges', 'tags'].flatMap((key) => {
-    const values = data[key];
-    if (typeof values === 'string') return [values];
-    if (!Array.isArray(values)) return [];
-    return values.map((value: unknown) => {
-      if (typeof value === 'string') return value;
-      if (!value || typeof value !== 'object') return '';
-      const item = value as Record<string, unknown>;
-      return text(item.tag ?? item.label ?? item.name);
-    }).filter(Boolean);
-  });
 }
 
 function normalizedCollectionName(value: unknown): string {
@@ -133,59 +110,33 @@ function frameCategoriesValue(data: DocumentData): string[] {
   return categories;
 }
 
-function hasCollection(data: DocumentData, tag: string): boolean {
-  const aliases: Record<string, string[]> = {
-    newarrivals: ['newarrivals', 'newarrival'],
-    trendingframes: ['trendingframes', 'trending'],
-    bestsellers: ['bestsellers', 'bestseller'],
-    premiumcollection: ['premiumcollection', 'premium', 'premiumframes'],
-    recommendedframes: ['recommendedframes', 'recommended'],
-    seasonalcollections: ['seasonalcollections', 'seasonalcollection', 'seasonal'],
-    specialoffers: ['specialoffers', 'specialoffer', 'offers', 'offer'],
-  };
-  const expected = normalizedCollectionName(tag);
-  const names = aliases[expected] ?? [expected];
-  return collectionValues(data).some((value) => names.includes(normalizedCollectionName(value)));
-}
-
-const COLLECTION_FLAG_NAMES = [
-  'isNewArrival',
-  'isTrending',
-  'isBestSeller',
-  'isPremium',
-  'isRecommended',
-  'isSeasonal',
-  'hasOffer',
-] as const;
-
 function collectionFlag(
   data: DocumentData,
-  flag: (typeof COLLECTION_FLAG_NAMES)[number],
-  tag: string,
+  flag: FrameCollectionKey,
   defaultWhenUnspecified = false,
 ): boolean {
-  const hasMetadata = collectionValues(data).length > 0
-    || COLLECTION_FLAG_NAMES.some((name) => typeof data[name] === 'boolean');
-  return data[flag] === true || hasCollection(data, tag) || (!hasMetadata && defaultWhenUnspecified);
+  const savedFlag = readFrameCollectionFlag(data, flag);
+  if (savedFlag !== null) return savedFlag;
+  return !hasFrameCollectionMetadata(data) && defaultWhenUnspecified;
 }
 
 function audienceValue(data: DocumentData): Product['audience'] {
-  const savedAudience = normalizeAudience(data.audience)
-    ?? normalizeAudience(data.gender)
-    ?? normalizeAudience(data.targetAudience)
-    ?? normalizeAudience(data.demographic);
+  const savedAudience = normalizeAudienceValue(data.audience)
+    ?? normalizeAudienceValue(data.gender)
+    ?? normalizeAudienceValue(data.targetAudience)
+    ?? normalizeAudienceValue(data.demographic);
   if (savedAudience) return savedAudience;
 
-  const categoryAudience = normalizeAudience(data.primaryCategory)
-    ?? normalizeAudience(data.categoryName)
-    ?? normalizeAudience(data.category);
+  const categoryAudience = normalizeAudienceValue(data.primaryCategory)
+    ?? normalizeAudienceValue(data.categoryName)
+    ?? normalizeAudienceValue(data.category);
   if (categoryAudience) return categoryAudience;
 
   const candidates = [
     ...(Array.isArray(data.categories) ? data.categories : []),
   ];
   for (const candidate of candidates) {
-    const audience = normalizeAudience(candidate);
+    const audience = normalizeAudienceValue(candidate);
     if (audience) return audience;
   }
   return 'UNISEX';
@@ -246,10 +197,38 @@ function mapTimestamp(value: unknown): string {
   return '1970-01-01T00:00:00.000Z';
 }
 
+export function isRecentFrameArrival(value: unknown, now = Date.now()): boolean {
+  let createdAt: Date | null = null;
+  if (value instanceof Date) {
+    createdAt = value;
+  } else if (typeof value === 'string') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) createdAt = parsed;
+  } else if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
+    const parsed = value.toDate();
+    if (parsed instanceof Date && !Number.isNaN(parsed.getTime())) createdAt = parsed;
+  }
+  if (!createdAt) return false;
+  const age = now - createdAt.getTime();
+  return age >= 0 && age <= 30 * 24 * 60 * 60 * 1000;
+}
+
+function newArrivalFlag(data: DocumentData): boolean {
+  const savedFlag = readFrameCollectionFlag(data, 'isNewArrival');
+  if (savedFlag !== null) return savedFlag;
+  if (hasFrameCollectionMetadata(data)) return false;
+  return isRecentFrameArrival(data.createdAt ?? data.created_at ?? data.createdOn);
+}
+
+function bestSellerFlag(data: DocumentData): boolean {
+  return readFrameCollectionFlag(data, 'isBestSeller') ?? false;
+}
+
 export function mapFrameDocument(
   document: QueryDocumentSnapshot<DocumentData>,
 ): Product | null {
   const data = document.data();
+  if (isContactLensCatalogItem(data)) return null;
   const frameCode = text(data.frameCode).trim() || document.id;
   const name = text(data.name).trim() || text(data.title).trim();
   if (!name) return null;
@@ -352,6 +331,25 @@ export function mapFrameDocument(
     frameColour: text(data.frameColour).trim() || text(data.color).trim() || text(data.colour).trim(),
     colourVariants: Array.isArray(data.colourVariants) ? data.colourVariants.map(String) : [],
     glbUrl: text(data.glbUrl).trim() || text(data.vtoGlbUrl).trim() || text(data.glb_url).trim() || null,
+    tryOnPngUrl: text(data.tryOnPngUrl).trim() || null,
+    pngUrl: text(data.pngUrl).trim() || null,
+    vtoAssetId: text(data.vtoAssetId).trim()
+      || virtualTryOnAssets.find((asset) => asset.kind === 'GLB')?.id
+      || null,
+    ...(typeof data.vtoScale === 'number' && Number.isFinite(data.vtoScale) && data.vtoScale > 0
+      ? { vtoScale: data.vtoScale }
+      : {}),
+    ...(typeof data.vtoOffsetX === 'number' && Number.isFinite(data.vtoOffsetX)
+      ? { vtoOffsetX: data.vtoOffsetX }
+      : {}),
+    ...(typeof data.vtoOffsetY === 'number' && Number.isFinite(data.vtoOffsetY)
+      ? { vtoOffsetY: data.vtoOffsetY }
+      : {}),
+    ...(typeof data.vtoOffsetZ === 'number' && Number.isFinite(data.vtoOffsetZ)
+      ? { vtoOffsetZ: data.vtoOffsetZ }
+      : {}),
+    status: data.status,
+    isApproved: data.isApproved,
     virtualTryOn: approvedVirtualTryOn,
     virtualTryOnAssets,
     dimensions,
@@ -363,19 +361,18 @@ export function mapFrameDocument(
       : null,
     description: text(data.description),
     stockStatus: data.stockStatus === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'AVAILABLE',
-    isNewArrival: collectionFlag(data, 'isNewArrival', 'New Arrivals', true),
-    isBestSeller: collectionFlag(data, 'isBestSeller', 'Best Sellers'),
-    isTrending: collectionFlag(data, 'isTrending', 'Trending Frames'),
+    isNewArrival: newArrivalFlag(data),
+    isBestSeller: bestSellerFlag(data),
+    isTrending: collectionFlag(data, 'isTrending'),
     isFeatured: data.isFeatured === true,
     isVirtualTryOnEnabled: data.isVirtualTryOnEnabled !== false && virtualTryOn?.enabled !== false,
-    isPremium: data.isPremium === true
-      || hasCollection(data, 'Premium Collection')
+    isPremium: readFrameCollectionFlag(data, 'isPremium') === true
       || categories.includes('Premium Frames'),
-    isRecommended: collectionFlag(data, 'isRecommended', 'Recommended Frames', true),
-    isSeasonal: collectionFlag(data, 'isSeasonal', 'Seasonal Collections'),
-    hasOffer: collectionFlag(data, 'hasOffer', 'Special Offers'),
+    isRecommended: collectionFlag(data, 'isRecommended', true),
+    isSeasonal: collectionFlag(data, 'isSeasonal'),
+    hasOffer: collectionFlag(data, 'hasOffer'),
     popularityScore: Number(data.popularityScore ?? 0),
-    createdAt: mapTimestamp(data.createdAt),
+    createdAt: mapTimestamp(data.createdAt ?? data.created_at ?? data.createdOn),
     images,
   };
 }
@@ -507,7 +504,6 @@ export function subscribePublishedFrameProducts(
       publish();
     },
   );
-
   return () => {
     stopped = true;
     unsubscribeFrames();

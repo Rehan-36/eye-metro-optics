@@ -4,7 +4,7 @@ import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { Button } from '@/components/ui/Button';
 import { useAuth } from '@/context/AuthContext';
 import { normalizePhone } from '@/lib/auth';
-import { db, isFirebaseConfigured } from '@/lib/firebase';
+import { auth, db, isFirebaseConfigured } from '@/lib/firebase';
 import { formatFirebaseError, logFirebaseError } from '@/lib/firebase-error';
 
 const DRAFT_KEY = 'emo_draft_eye_checkup';
@@ -48,7 +48,7 @@ const fieldClass =
 
 export function EyeCheckupPage() {
   const navigate = useNavigate();
-  const { profile, loading } = useAuth();
+  const { user, profile, loading } = useAuth();
   const [values, setValues] = useState<CheckupDraft>(readDraft);
   const [error, setError] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -71,18 +71,30 @@ export function EyeCheckupPage() {
     event.preventDefault();
     setError('');
     setConfirmation('');
+    if (loading) {
+      setError('Please wait while we verify your account.');
+      return;
+    }
     const normalizedPhone = normalizePhone(values.phone);
     if (!normalizedPhone) {
       setError('Enter a valid Indian mobile number.');
       return;
     }
 
-    if (profile && profile.role !== 'CUSTOMER') {
-      setError('A customer account is required to confirm an eye checkup.');
+    const customerProfile = user && profile && user.uid === profile.uid
+      && profile.role === 'CUSTOMER' && profile.status === 'ACTIVE'
+      ? profile
+      : null;
+    if (
+      (user && !customerProfile)
+      || (profile && !user)
+      || (customerProfile && auth.currentUser?.uid !== customerProfile.uid)
+    ) {
+      setError('Your signed-in account could not be verified for this request. Please log out or contact the showroom.');
       return;
     }
 
-    if (!profile) {
+    if (!customerProfile) {
       try {
         sessionStorage.setItem(DRAFT_KEY, JSON.stringify(values));
       } catch {
@@ -101,9 +113,13 @@ export function EyeCheckupPage() {
     setBusy(true);
     try {
       if (!isFirebaseConfigured) throw new Error('Appointment services are not configured yet.');
-      await addDoc(collection(db, 'appointments'), {
-        userId: profile.uid,
-        customerId: profile.uid,
+      if (auth.currentUser?.uid !== customerProfile.uid) {
+        setError('Your account changed before the appointment could be saved. Please try again.');
+        return;
+      }
+      const appointment = await addDoc(collection(db, 'appointments'), {
+        userId: customerProfile.uid,
+        customerId: customerProfile.uid,
         patientName: values.fullName.trim(),
         customerName: values.fullName.trim(),
         customerPhone: normalizedPhone,
@@ -118,6 +134,10 @@ export function EyeCheckupPage() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (auth.currentUser?.uid !== customerProfile.uid) {
+        setError(`Appointment ${appointment.id.slice(0, 8).toUpperCase()} was saved to the previous account. Sign back in to that account to view it.`);
+        return;
+      }
       try {
         sessionStorage.removeItem(DRAFT_KEY);
       } catch (storageError) {

@@ -14,7 +14,6 @@ import {
   MapPin,
   Play,
   Share2,
-  Sparkles,
   Star,
   ShieldCheck,
   Wallet,
@@ -87,7 +86,7 @@ interface SiteContent {
 const defaultSiteContent: SiteContent = {
   announcementText: '',
   heroHeadline: 'Modern Eyewear, Thoughtful Optics & In-Store Precision.',
-  heroDescription: 'Discover handcrafted eyeglasses and sunglasses online, preview frames with Virtual Try-On, and visit our Govandi showroom.',
+  heroDescription: 'Discover handcrafted eyeglasses and sunglasses online, and visit our Govandi showroom.',
   heroImageUrl: '/images/hero-eyewear.jpg',
 };
 
@@ -123,9 +122,9 @@ const reasonsToChoose = [
     icon: ShieldCheck,
   },
   {
-    title: 'Virtual Try-On & Multi-Frame Visit',
-    description: 'Preview frames online and try your shortlisted styles in person before deciding.',
-    icon: Sparkles,
+    title: 'Multi-Frame Showroom Visits',
+    description: 'Try your shortlisted styles in person before deciding.',
+    icon: CalendarDays,
   },
   {
     title: 'Pay Offline at Handover',
@@ -606,7 +605,7 @@ export function HomePage() {
                 Eye Metro Optics • Physical Showroom &amp; Eye Care
               </span>
 
-              <h1 className="font-display text-4xl font-semibold leading-[1.08] text-charcoal-950 sm:text-[2.75rem] lg:text-[3.5rem]">
+              <h1 className="max-w-[34rem] font-display text-[clamp(1.5rem,3vw,2.5rem)] font-semibold leading-[1.1] text-balance text-charcoal-950">
                 {renderHeroHeadline(siteContent.heroHeadline)}
               </h1>
 
@@ -616,7 +615,7 @@ export function HomePage() {
 
               <img
                 alt="Metro Optics — Your Vision, Our Priority"
-                className="h-9 w-auto object-contain mix-blend-multiply sm:h-10"
+                className="block h-9 w-auto max-w-full object-contain mix-blend-multiply sm:h-12"
                 src="/images/metro-optics-logo.png"
               />
 
@@ -688,36 +687,43 @@ export function HomePage() {
           Shop by Category
         </h2>
 
-        <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
-          {PREVIEW_CATEGORIES.map((category) => (
-            <Link
-              key={category.id}
-              to={`/eyewear?${category.filterQuery}`}
-              state={{ backTo: '/#shop-by-category' }}
-              className="group relative flex min-w-0 flex-col items-start gap-2 overflow-hidden rounded-2xl border border-[#E5D9C5] bg-white p-3 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#C8A96E] sm:min-h-32 sm:flex-row sm:items-center sm:gap-4 sm:p-4"
-            >
-              <img
-                src={category.imageUrl}
-                alt={category.name}
-                className="h-20 w-full shrink-0 rounded-xl border border-[#E5D9C5] bg-[#FAF7F2] object-contain p-1 transition duration-300 group-hover:scale-[1.02] sm:h-20 sm:w-24"
-                loading="lazy"
-                onError={(event) => {
-                  const image = event.currentTarget;
-                  if (image.src.endsWith('/images/frame-aviator-gold.jpg')) {
-                    image.hidden = true;
-                    return;
-                  }
-                  image.src = '/images/frame-aviator-gold.jpg';
-                }}
-              />
-              <div className="min-w-0">
-                <h3 className="font-display line-clamp-2 text-sm font-bold leading-tight text-[#1A1714] sm:text-xl">
-                  {category.name}
-                </h3>
-                <p className="mt-1 line-clamp-2 text-[10px] leading-snug text-charcoal-500 sm:text-xs">{category.tagline}</p>
-              </div>
-            </Link>
-          ))}
+        <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          {PREVIEW_CATEGORIES
+            .filter((category) => [
+              'prescription-glasses',
+              'sunglasses',
+              'trending-frames',
+              'contact-lenses',
+            ].includes(category.slug))
+            .map((category) => (
+              <Link
+                key={category.id}
+                to={category.route ?? `/eyewear?${category.filterQuery}`}
+                state={{ backTo: '/#shop-by-category' }}
+                className="group relative flex min-w-0 flex-col items-start gap-2 overflow-hidden rounded-2xl border border-[#E5D9C5] bg-white p-3 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#C8A96E] sm:min-h-32 sm:flex-row sm:items-center sm:gap-4 sm:p-4"
+              >
+                <img
+                  src={category.imageUrl}
+                  alt={category.name}
+                  className="h-20 w-full shrink-0 rounded-xl border border-[#E5D9C5] bg-[#FAF7F2] object-contain p-1 transition duration-300 group-hover:scale-[1.02] sm:h-20 sm:w-24"
+                  loading="lazy"
+                  onError={(event) => {
+                    const image = event.currentTarget;
+                    if (image.src.endsWith('/images/frame-aviator-gold.jpg')) {
+                      image.hidden = true;
+                      return;
+                    }
+                    image.src = '/images/frame-aviator-gold.jpg';
+                  }}
+                />
+                <div className="min-w-0">
+                  <h3 className="font-display line-clamp-2 text-sm font-bold leading-tight text-[#1A1714] sm:text-xl">
+                    {category.name}
+                  </h3>
+                  <p className="mt-1 line-clamp-2 text-[10px] leading-snug text-charcoal-500 sm:text-xs">{category.tagline}</p>
+                </div>
+              </Link>
+            ))}
         </div>
       </section>
 

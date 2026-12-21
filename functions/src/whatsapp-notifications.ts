@@ -17,10 +17,96 @@ const graphApiVersion = defineString('WHATSAPP_GRAPH_API_VERSION', { default: 'v
 const orderTemplateName = defineString('WHATSAPP_ORDER_TEMPLATE_NAME', { default: '' });
 const statusTemplateName = defineString('WHATSAPP_STATUS_TEMPLATE_NAME', { default: '' });
 const templateLanguage = defineString('WHATSAPP_TEMPLATE_LANGUAGE', { default: 'en' });
-const LENS_REMINDER =
-  'Power or prescription lenses require a showroom visit or contact with our optical team.';
 const MAX_ATTEMPTS = 3;
 const SENDING_LEASE_MS = 5 * 60 * 1000;
+type WhatsAppLanguage = 'en' | 'hi' | 'ur';
+
+const orderCopy: Record<WhatsAppLanguage, {
+  category: string;
+  sku: string;
+  unitPrice: string;
+  total: string;
+  customerPhone: string;
+  pickup: string;
+  delivery: string;
+  address: string;
+  landmark: string;
+  lensReminder: string;
+  statuses: Record<string, string>;
+}> = {
+  en: {
+    category: 'Category',
+    sku: 'SKU',
+    unitPrice: 'Unit price',
+    total: 'Total',
+    customerPhone: 'Customer phone',
+    pickup: 'Showroom pickup',
+    delivery: 'Local home delivery',
+    address: 'Address',
+    landmark: 'Landmark',
+    lensReminder: 'Power or prescription lenses require a showroom visit or contact with our optical team.',
+    statuses: {
+      CANCELLED: 'Cancelled',
+      DELIVERED: 'Delivered',
+      COLLECTED: 'Collected from the showroom',
+      OUT_FOR_DELIVERY: 'Out for delivery',
+      READY_FOR_PICKUP: 'Ready for showroom pickup',
+      PREPARING: 'Being prepared',
+      PACKED: 'Packed and ready for handover',
+      CONFIRMED: 'Confirmed',
+      ORDER_PLACED: 'Order placed',
+      UPDATED: 'Status updated',
+    },
+  },
+  hi: {
+    category: 'श्रेणी',
+    sku: 'SKU',
+    unitPrice: 'प्रति फ्रेम कीमत',
+    total: 'कुल',
+    customerPhone: 'ग्राहक का फोन',
+    pickup: 'शोरूम से प्राप्त करें',
+    delivery: 'स्थानीय होम डिलीवरी',
+    address: 'पता',
+    landmark: 'पास का स्थान',
+    lensReminder: 'पावर या प्रिस्क्रिप्शन लेंस के लिए शोरूम आएं या हमारी ऑप्टिकल टीम से संपर्क करें।',
+    statuses: {
+      CANCELLED: 'रद्द किया गया',
+      DELIVERED: 'डिलीवर किया गया',
+      COLLECTED: 'शोरूम से प्राप्त किया गया',
+      OUT_FOR_DELIVERY: 'डिलीवरी के लिए भेज दिया गया',
+      READY_FOR_PICKUP: 'शोरूम से लेने के लिए तैयार',
+      PREPARING: 'तैयार किया जा रहा है',
+      PACKED: 'पैक होकर हैंडओवर के लिए तैयार',
+      CONFIRMED: 'पुष्टि हो गई',
+      ORDER_PLACED: 'ऑर्डर प्राप्त हुआ',
+      UPDATED: 'स्थिति अपडेट की गई',
+    },
+  },
+  ur: {
+    category: 'قسم',
+    sku: 'SKU',
+    unitPrice: 'فی فریم قیمت',
+    total: 'کل',
+    customerPhone: 'گاہک کا فون',
+    pickup: 'شوروم سے وصولی',
+    delivery: 'مقامی ہوم ڈیلیوری',
+    address: 'پتہ',
+    landmark: 'قریبی مقام',
+    lensReminder: 'پاور یا نسخے کے لینز کے لیے شوروم تشریف لائیں یا ہماری آپٹیکل ٹیم سے رابطہ کریں۔',
+    statuses: {
+      CANCELLED: 'منسوخ',
+      DELIVERED: 'ڈیلیور کر دیا گیا',
+      COLLECTED: 'شوروم سے وصول کیا گیا',
+      OUT_FOR_DELIVERY: 'ڈیلیوری کے لیے روانہ',
+      READY_FOR_PICKUP: 'شوروم سے وصولی کے لیے تیار',
+      PREPARING: 'تیار کیا جا رہا ہے',
+      PACKED: 'پیک ہو کر ہینڈ اوور کے لیے تیار',
+      CONFIRMED: 'تصدیق ہو گئی',
+      ORDER_PLACED: 'آرڈر موصول ہو گیا',
+      UPDATED: 'اسٹیٹس اپڈیٹ ہو گیا',
+    },
+  },
+};
 
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
@@ -33,11 +119,22 @@ function orderLines(order: OrderData): OrderData[] {
   );
 }
 
-function frameSummary(order: OrderData): string {
+function languageForOrder(order: OrderData): WhatsAppLanguage {
+  const language = text(order.whatsappLanguage).toLowerCase();
+  return language === 'hi' || language === 'ur' ? language : 'en';
+}
+
+function frameSummary(order: OrderData, language: WhatsAppLanguage): string {
   const firstLine = orderLines(order)[0] ?? {};
   const name = text(firstLine.name ?? firstLine.productName ?? order.productName, 'Eyewear frame');
-  const code = text(firstLine.frameCode ?? order.frameCode);
-  return code ? `${name} (${code})` : name;
+  const code = text(firstLine.frameCode ?? firstLine.contactLensCode ?? order.frameCode ?? order.contactLensCode);
+  const category = text(firstLine.category ?? order.productCategory ?? order.categoryName);
+  const copy = orderCopy[language];
+  return [
+    name,
+    code ? `${copy.sku} ${code}` : '',
+    category ? `${copy.category} ${category}` : '',
+  ].filter(Boolean).join(' · ');
 }
 
 function orderQuantity(order: OrderData): string {
@@ -46,13 +143,21 @@ function orderQuantity(order: OrderData): string {
   return Number.isInteger(quantity) && quantity > 0 ? String(quantity) : '1';
 }
 
-function orderAmount(order: OrderData): string {
-  const amount = Number(order.totalAmount ?? order.totalInr ?? order.frameOnlyPriceInr ?? 0);
+function formatInr(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
     maximumFractionDigits: 0,
   }).format(Number.isFinite(amount) ? amount : 0);
+}
+
+function orderPricing(order: OrderData, language: WhatsAppLanguage): string {
+  const firstLine = orderLines(order)[0] ?? {};
+  const quantity = Number(orderQuantity(order));
+  const unitPrice = Number(firstLine.unitPriceInr ?? order.frameOnlyPriceInr ?? order.priceInr ?? 0);
+  const total = Number(order.totalAmount ?? order.totalInr ?? unitPrice * quantity);
+  const copy = orderCopy[language];
+  return `${copy.unitPrice} ${formatInr(unitPrice)} × ${quantity} = ${copy.total} ${formatInr(total)}`;
 }
 
 function handoverLabel(order: OrderData): string {
@@ -62,47 +167,73 @@ function handoverLabel(order: OrderData): string {
   return method.includes('HOME_DELIVERY') ? 'Local Home Delivery' : 'Showroom Pickup';
 }
 
-function statusLabel(statusValue: unknown, order: OrderData): string {
+function handoverDetails(order: OrderData, language: WhatsAppLanguage): string {
+  const copy = orderCopy[language];
+  const delivery = text(
+    order.fulfillmentType ?? order.handoverMethod ?? order.deliveryMethod ?? order.fulfilmentMethod,
+  ).toUpperCase().includes('HOME_DELIVERY');
+  const details = delivery
+    ? [
+      copy.delivery,
+      text(order.deliveryAddress) ? `${copy.address}: ${text(order.deliveryAddress)}` : '',
+      text(order.landmark) ? `${copy.landmark}: ${text(order.landmark)}` : '',
+    ]
+    : [
+      copy.pickup,
+      text(order.pickupAddress),
+      text(order.pickupHours),
+    ];
+  const phone = text(order.customerPhone);
+  if (phone) details.push(`${copy.customerPhone}: ${phone}`);
+  return details.filter(Boolean).join(' · ');
+}
+
+function statusLabel(statusValue: unknown, order: OrderData, language: WhatsAppLanguage): string {
   const status = text(statusValue).toUpperCase().replace(/[\s-]+/g, '_');
-  if (['CANCELLED', 'CANCELED'].includes(status)) return 'Cancelled';
-  if (['DELIVERED', 'COMPLETED'].includes(status)) return 'Delivered';
-  if (['COLLECTED', 'PICKED_UP'].includes(status)) return 'Collected from the showroom';
-  if (status === 'OUT_FOR_DELIVERY') return 'Out for delivery';
+  const statuses = orderCopy[language].statuses;
+  if (['CANCELLED', 'CANCELED'].includes(status)) return statuses.CANCELLED;
+  if (['DELIVERED', 'COMPLETED'].includes(status)) return statuses.DELIVERED;
+  if (['COLLECTED', 'PICKED_UP'].includes(status)) return statuses.COLLECTED;
+  if (status === 'OUT_FOR_DELIVERY') return statuses.OUT_FOR_DELIVERY;
   if (['READY_FOR_PICKUP', 'READY_FOR_HANDOVER', 'READY_FOR_SHOWROOM_PICKUP'].includes(status)) {
-    return 'Ready for showroom pickup';
+    return statuses.READY_FOR_PICKUP;
   }
   if (status === 'READY_OR_OUT') {
-    return handoverLabel(order) === 'Local Home Delivery' ? 'Out for delivery' : 'Ready for showroom pickup';
+    return handoverLabel(order) === 'Local Home Delivery' ? statuses.OUT_FOR_DELIVERY : statuses.READY_FOR_PICKUP;
   }
-  if (['PREPARING', 'PROCESSING'].includes(status)) return 'Being prepared';
-  if (status === 'PACKED') return 'Packed and ready for handover';
-  if (status === 'CONFIRMED') return 'Confirmed';
-  if (['ORDER_PLACED', 'PENDING'].includes(status)) return 'Order placed';
-  return status ? status.replace(/_/g, ' ').toLowerCase() : 'Status updated';
+  if (['PREPARING', 'PROCESSING'].includes(status)) return statuses.PREPARING;
+  if (status === 'PACKED') return statuses.PACKED;
+  if (status === 'CONFIRMED') return statuses.CONFIRMED;
+  if (['ORDER_PLACED', 'PENDING'].includes(status)) return statuses.ORDER_PLACED;
+  return status ? status.replace(/_/g, ' ').toLowerCase() : statuses.UPDATED;
 }
 
 export function buildOrderTemplateParameters(order: OrderData, orderId: string): string[] {
+  const language = languageForOrder(order);
+  const copy = orderCopy[language];
   return [
     text(order.customerName, 'Customer'),
     text(order.orderCode, `EMO-${orderId.slice(0, 8).toUpperCase()}`),
-    frameSummary(order),
+    frameSummary(order, language),
     orderQuantity(order),
-    orderAmount(order),
-    handoverLabel(order),
-    LENS_REMINDER,
+    orderPricing(order, language),
+    handoverDetails(order, language),
+    copy.lensReminder,
   ];
 }
 
 export function buildStatusTemplateParameters(order: OrderData, orderId: string): string[] {
+  const language = languageForOrder(order);
+  const copy = orderCopy[language];
   return [
     text(order.customerName, 'Customer'),
     text(order.orderCode, `EMO-${orderId.slice(0, 8).toUpperCase()}`),
-    statusLabel(order.status, order),
-    frameSummary(order),
+    statusLabel(order.status, order, language),
+    frameSummary(order, language),
     orderQuantity(order),
-    orderAmount(order),
-    handoverLabel(order),
-    LENS_REMINDER,
+    orderPricing(order, language),
+    handoverDetails(order, language),
+    copy.lensReminder,
   ];
 }
 
@@ -204,7 +335,7 @@ function configuredTemplate(kind: NotificationKind): string {
   return kind === 'ORDER_PLACED' ? orderTemplateName.value().trim() : statusTemplateName.value().trim();
 }
 
-function notificationConfig(kind: NotificationKind): {
+function notificationConfig(kind: NotificationKind, order: OrderData): {
   apiUrl: string;
   token: string;
   templateName: string;
@@ -214,7 +345,14 @@ function notificationConfig(kind: NotificationKind): {
   const numberId = phoneNumberId.value().trim();
   const version = graphApiVersion.value().trim();
   const templateName = configuredTemplate(kind);
-  const language = templateLanguage.value().trim();
+  const requestedLanguage = text(order.whatsappLanguage).toLowerCase();
+  const configuredLanguage = templateLanguage.value().trim();
+  const language = requestedLanguage === 'en'
+    && /^en(?:_[A-Z]{2})?$/.test(configuredLanguage)
+    ? configuredLanguage
+    : ['en', 'hi', 'ur'].includes(requestedLanguage)
+      ? requestedLanguage
+      : configuredLanguage;
   if (
     !token
     || !/^\d+$/.test(numberId)
@@ -249,7 +387,7 @@ async function sendOrderNotification(
   if (!claimed.claimed) return;
   const eventRef = orderRef.collection('whatsappNotificationEvents').doc(eventId);
   await updateNotificationSummary(orderRef, kind, 'SENDING');
-  const config = notificationConfig(kind);
+  const config = notificationConfig(kind, order);
   const to = notificationPhone(order);
   if (!config || !to) {
     const code = !config ? 'WHATSAPP_CONFIGURATION_MISSING' : 'INVALID_CUSTOMER_PHONE';
@@ -350,7 +488,7 @@ async function recordStatusHistory(
 ): Promise<void> {
   await snapshot.ref.collection('statusHistory').doc(eventId).set({
     status: text(order.status, 'ORDER_PLACED'),
-    label: statusLabel(order.status, order),
+    label: statusLabel(order.status, order, languageForOrder(order)),
     note: text(order.statusNote ?? order.cancelReason),
     createdAt: order.statusUpdatedAt ?? order.createdAt ?? FieldValue.serverTimestamp(),
   }, { merge: true });

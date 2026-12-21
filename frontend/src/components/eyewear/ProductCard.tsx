@@ -152,17 +152,15 @@ export function ProductCard({ product }: { product: Product }) {
 
         {/* Clear frame actions */}
         <div className="mt-auto space-y-1.5 pt-2.5 sm:space-y-2 sm:pt-3">
-          {product.isVirtualTryOnEnabled !== false ? (
-            <Link
-              to={buildVirtualTryOnUrl(product)}
-              state={{ backTo }}
-              aria-label={`Virtual Try-On for ${product.name}`}
-              className="inline-flex h-8 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[#C9A45C] bg-[#EFE3C8] px-1.5 text-[9px] font-semibold text-[#3A2611] transition-all duration-200 ease-out hover:bg-[#E9D7B5] sm:h-9 sm:gap-1.5 sm:px-2.5 sm:text-[10px]"
-            >
-              <Sparkles className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
-              Virtual Try-On
-            </Link>
-          ) : null}
+          <Link
+            to={buildVirtualTryOnUrl(product)}
+            state={{ backTo }}
+            aria-label={`Virtual Try-On for ${product.name}`}
+            className="inline-flex h-8 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[#C9A45C] bg-[#EFE3C8] px-1.5 text-[9px] font-semibold text-[#3A2611] transition-all duration-200 ease-out hover:bg-[#E9D7B5] sm:h-9 sm:gap-1.5 sm:px-2.5 sm:text-[10px]"
+          >
+            <Sparkles className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+            Virtual Try-On
+          </Link>
           <div className="grid min-w-0 grid-cols-2 gap-1.5 sm:gap-2">
             <button
               type="button"

@@ -557,7 +557,11 @@ export function CustomerAccountPage({ embedded = false, onClose }: CustomerAccou
           <p className="mt-2 text-sm text-charcoal-600">{profile.phone}</p>
           </div>
         </div>
-        <Button disabled={busy} onClick={() => void handleLogout()} variant="outline">
+        <Button
+          className="border border-[#2D2D2D] bg-[#111111] text-white hover:bg-[#252525]"
+          disabled={busy}
+          onClick={() => void handleLogout()}
+        >
           {busy ? 'Logging out...' : 'Logout'}
         </Button>
       </div>
@@ -566,7 +570,7 @@ export function CustomerAccountPage({ embedded = false, onClose }: CustomerAccou
         <h2 className="flex items-center gap-2 font-display text-2xl font-semibold text-charcoal-950">
           <UserRound className="h-5 w-5 text-bronze-700" /> Profile Summary
         </h2>
-        <dl className="mt-4 grid gap-4 text-sm sm:grid-cols-4">
+        <dl className="mt-4 grid gap-4 text-sm sm:grid-cols-3">
           <div>
             <dt className="text-charcoal-500">Full Name</dt>
             <dd className="mt-1 font-medium text-charcoal-900">{profile.fullName}</dd>
@@ -574,10 +578,6 @@ export function CustomerAccountPage({ embedded = false, onClose }: CustomerAccou
           <div>
             <dt className="text-charcoal-500">Phone Number</dt>
             <dd className="mt-1 font-medium text-charcoal-900">{profile.phone}</dd>
-          </div>
-          <div>
-            <dt className="text-charcoal-500">Role</dt>
-            <dd className="mt-1"><Badge tone="neutral">{profile.role}</Badge></dd>
           </div>
           {accountEmail ? (
             <div>
@@ -892,6 +892,7 @@ function OrderHistory({ onCancel, record }: { onCancel: () => void; record: Hist
   const status = normalizedOrderStatus(record);
   const statusLabel = customerOrderStatusLabel(record);
   const homeDelivery = getHandoverLabel(record) === 'Local Home Delivery';
+  const isContactLensOrder = record.orderType === 'CONTACT_LENS';
   const powerLensesRequested = record.lensesIncluded === true
     || record.lensPlan === 'FRAME_WITH_POWER_LENSES';
   const customerName = typeof record.customerName === 'string' ? record.customerName : '';
@@ -917,7 +918,7 @@ function OrderHistory({ onCancel, record }: { onCancel: () => void; record: Hist
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <Badge tone="neutral">{getHandoverLabel(record)}</Badge>
         <Badge tone="neutral">{getPaymentMethodLabel(record)}</Badge>
-        <Badge tone="neutral">{powerLensesRequested ? 'Power lenses requested' : 'Frame only'}</Badge>
+        <Badge tone="neutral">{isContactLensOrder ? 'Contact lenses' : powerLensesRequested ? 'Power lenses requested' : 'Frame only'}</Badge>
         <span className="text-xs font-semibold text-charcoal-700">
           {status === 'PENDING' ? 'Waiting for showroom confirmation' : statusLabel}
         </span>

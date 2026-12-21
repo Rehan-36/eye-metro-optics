@@ -43,6 +43,15 @@ export interface Product {
   frameColour: string;
   colourVariants: string[];
   glbUrl?: string | null;
+  tryOnPngUrl?: string | null;
+  pngUrl?: string | null;
+  vtoAssetId?: string | null;
+  vtoScale?: number;
+  vtoOffsetX?: number;
+  vtoOffsetY?: number;
+  vtoOffsetZ?: number;
+  status?: unknown;
+  isApproved?: unknown;
   virtualTryOn?: VirtualTryOnConfiguration | null;
   virtualTryOnAssets?: VirtualTryOnAsset[];
   dimensions: FrameDimensions;
@@ -66,14 +75,18 @@ export interface Product {
   images: ProductImage[];
 }
 
-export interface CategoryTile {
+interface CategoryTileBase {
   id: string;
   name: string;
   slug: string;
   tagline: string;
-  filterQuery: string;
   imageUrl: string;
 }
+
+export type CategoryTile = CategoryTileBase & (
+  | { filterQuery: string; route?: never }
+  | { route: string; filterQuery?: never }
+);
 
 export interface ShowroomConfigPreview {
   showroomName: string;
